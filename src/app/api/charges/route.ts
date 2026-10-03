@@ -1,22 +1,88 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { getAgencyId } from "@/lib/agency";
+import { getAgencyId, getScope, assertUnlocked, PeriodLockedError } from "@/lib/agency";
+import { getSessionUser, isStaff } from "@/lib/auth";
+import { writeAudit } from "@/lib/audit";
+import { runTemporalSync } from "@/lib/schedule";
+
+async function requireStaff(): Promise<NextResponse | null> {
+  const user = await getSessionUser();
+  if (!user) return NextResponse.json({ error: "Session requise" }, { status: 401 });
+  if (!isStaff(user.role)) {
+    return NextResponse.json({ error: "Action réservée au personnel" }, { status: 403 });
+  }
+  return null;
+}
+
+function lockedResponse(e: unknown): NextResponse | null {
+  if (e instanceof PeriodLockedError) {
+    return NextResponse.json(
+      { error: e.message, code: "PERIOD_LOCKED", lockedUntil: e.lockedUntil.toISOString() },
+      { status: 409 }
+    );
+  }
+  return null;
+}
 
 export async function GET(req: NextRequest) {
   try {
-    const agencyId = await getAgencyId();
-    const propertyId = req.nextUrl.searchParams.get("propertyId");
-    const charges = await db.charge.findMany({
-      where: { agencyId, ...(propertyId ? { propertyId } : {}) },
-      orderBy: { date: "desc" },
-      include: { property: { select: { name: true } } },
+    const { agencyId, ownerId } = await getScope();
+    const sp = req.nextUrl.searchParams;
+    const propertyId = sp.get("propertyId");
+    const rebillableOnly = sp.get("rebillable") === "1";
+
+    // Moteur temporel : occurrences récurrentes à jour
+    await runTemporalSync(agencyId);
+
+    // Charges déjà refacturées (refsJson des factures de type CHARGES)
+    const rebillInvoices = await db.invoice.findMany({
+      where: { agencyId, refsJson: { not: null } },
+      select: { refsJson: true },
     });
+    const refacturedIds = new Set<string>();
+    for (const inv of rebillInvoices) {
+      try {
+        const refs = JSON.parse(inv.refsJson ?? "{}") as { chargeIds?: string[] };
+        for (const cid of refs.chargeIds ?? []) refacturedIds.add(cid);
+      } catch {
+        // refsJson invalide : ignoré
+      }
+    }
+
+    const charges = await db.charge.findMany({
+      where: {
+        agencyId,
+        ...(ownerId ? { property: { OR: [{ ownerId }, { parent: { ownerId } }] } } : {}),
+        ...(rebillableOnly ? { rebillable: true, status: "PAID" } : {}),
+        ...(propertyId ? { propertyId } : {}),
+      },
+      orderBy: { date: "desc" },
+      include: {
+        property: {
+          select: {
+            name: true,
+            leases: {
+              where: { status: "ACTIVE" },
+              select: { tenant: { select: { name: true } } },
+              take: 1,
+            },
+          },
+        },
+      },
+    });
+    // Mode « à refacturer » : les charges déjà refacturées sont exclues de la liste
+    const visible = rebillableOnly
+      ? charges.filter((c) => !refacturedIds.has(c.id))
+      : charges;
     return NextResponse.json({
-      charges: charges.map((c) => ({
+      charges: visible.map((c) => ({
         id: c.id, propertyId: c.propertyId, propertyName: c.property?.name ?? null,
         category: c.category, label: c.label, amount: c.amount, currency: c.currency,
-        frequency: c.frequency, date: c.date, paidBy: c.paidBy, rebillable: c.rebillable,
-        status: c.status, supplier: c.supplier, budget: c.budget, notes: c.notes,
+        frequency: c.frequency, date: c.date.toISOString(), paidBy: c.paidBy,
+        rebillable: c.rebillable, status: c.status, supplier: c.supplier,
+        budget: c.budget, notes: c.notes,
+        tenantName: c.property?.leases?.[0]?.tenant?.name ?? null,
+        refactured: refacturedIds.has(c.id),
       })),
     });
   } catch (e) {
@@ -27,11 +93,20 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    const guard = await requireStaff();
+    if (guard) return guard;
+
     const agencyId = await getAgencyId();
     const body = await req.json();
     if (!body.propertyId || !body.label || !body.amount) {
       return NextResponse.json({ error: "Bien, libellé et montant requis" }, { status: 400 });
     }
+    const property = await db.property.findFirst({
+      where: { id: body.propertyId, agencyId },
+      select: { id: true },
+    });
+    if (!property) return NextResponse.json({ error: "Bien introuvable" }, { status: 404 });
+
     const currency = body.currency || "GNF";
     let rate = 1;
     if (currency !== "GNF") {
@@ -39,20 +114,21 @@ export async function POST(req: NextRequest) {
       rate = fx?.rate ?? 1;
     }
     const amount = Number(body.amount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return NextResponse.json({ error: "Montant invalide" }, { status: 400 });
+    }
     const frequency = body.frequency || "ONE_TIME";
     const startDate = body.date ? new Date(body.date) : new Date();
     const status = body.status || "PAID";
 
-    const createCharge = (d: Date) =>
-      db.charge.create({
-        data: {
-          agencyId, propertyId: body.propertyId, category: body.category || "OTHER",
-          label: String(body.label), amount, currency, rate, frequency,
-          date: d, paidBy: body.paidBy || "OWNER", rebillable: !!body.rebillable,
-          status, supplier: body.supplier || null, budget: body.budget ? Number(body.budget) : null,
-          notes: body.notes || null,
-        },
-      });
+    // Verrouillage de période : écriture rétroactive interdite
+    try {
+      await assertUnlocked(startDate);
+    } catch (e) {
+      const lr = lockedResponse(e);
+      if (lr) return lr;
+      throw e;
+    }
 
     // Charge récurrente : matérialise les occurrences de la date de début jusqu'à aujourd'hui (+3 mois)
     const occurrences: Date[] = [startDate];
@@ -61,33 +137,57 @@ export async function POST(req: NextRequest) {
       const horizon = new Date();
       horizon.setMonth(horizon.getMonth() + 3);
       const cursor = new Date(startDate);
-      while (true) {
+      let guard = 0;
+      while (guard < 240) {
         cursor.setMonth(cursor.getMonth() + step);
         if (cursor > horizon) break;
         occurrences.push(new Date(cursor));
+        guard++;
       }
     }
-    const first = await createCharge(occurrences[0]);
-    for (let i = 1; i < occurrences.length; i++) {
-      await createCharge(occurrences[i]);
-    }
-    // Mouvement financier uniquement pour les occurrences passées et payées
-    const now = new Date();
-    if (status === "PAID") {
-      for (const d of occurrences) {
-        if (d <= now) {
-          await db.tx.create({
+
+    const result = await db.$transaction(async (tx) => {
+      let firstId = "";
+      const now = new Date();
+      for (let i = 0; i < occurrences.length; i++) {
+        const charge = await tx.charge.create({
+          data: {
+            agencyId, propertyId: body.propertyId, category: body.category || "OTHER",
+            label: String(body.label), amount, currency, rate, frequency,
+            date: occurrences[i], paidBy: body.paidBy || "OWNER", rebillable: !!body.rebillable,
+            status, supplier: body.supplier || null, budget: body.budget ? Number(body.budget) : null,
+            notes: body.notes || null,
+          },
+        });
+        if (i === 0) firstId = charge.id;
+        // Mouvement financier uniquement pour les occurrences passées et payées,
+        // rattaché à SA propre occurrence (traçabilité par charge).
+        if (status === "PAID" && occurrences[i] <= now) {
+          await tx.tx.create({
             data: {
               agencyId, propertyId: body.propertyId, accountId: body.accountId || null,
               type: "OUT", category: body.category || "OTHER", label: String(body.label),
-              amount: amount * rate, currency: "GNF", date: d, refType: "CHARGE", refId: first.id,
+              amount: amount * rate, currency: "GNF", date: occurrences[i],
+              refType: "CHARGE", refId: charge.id,
             },
           });
         }
       }
-    }
-    return NextResponse.json({ id: first.id, occurrences: occurrences.length }, { status: 201 });
+      return firstId;
+    });
+
+    await writeAudit(db, {
+      action: "CREATE",
+      entity: "Charge",
+      entityId: result,
+      label: String(body.label),
+      details: { amount, frequency, occurrences: occurrences.length, status },
+    });
+
+    return NextResponse.json({ id: result, occurrences: occurrences.length }, { status: 201 });
   } catch (e) {
+    const lr = lockedResponse(e);
+    if (lr) return lr;
     console.error(e);
     return NextResponse.json({ error: "Erreur de création" }, { status: 500 });
   }

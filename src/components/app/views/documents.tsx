@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import { apiGet, apiPost, apiDelete } from "@/lib/client";
 import type { DocItem, PropertyItem } from "@/lib/types";
 import {
-  KpiCard, PageHeader, SectionCard, Field, inputCls, Percent,
+  KpiCard, PageHeader, SectionCard, Field, inputCls, Percent, useCanWrite,
 } from "@/components/app/ui/bits";
 import { DataTable, type Column } from "@/components/app/ui/data-table";
 import { DOC_CATEGORIES, label } from "@/lib/constants";
@@ -63,6 +63,7 @@ function PropertyOptions({ properties }: { properties: PropertyItem[] }) {
 }
 
 export function DocumentsView() {
+  const canWrite = useCanWrite();
   const qc = useQueryClient();
 
   const { data, isLoading } = useQuery({
@@ -311,16 +312,17 @@ export function DocumentsView() {
       label: "",
       align: "right",
       width: "56px",
-      render: (d) => (
-        <button
-          onClick={() => removeDoc(d)}
-          title="Supprimer"
-          aria-label={`Supprimer le document ${d.name}`}
-          className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
-        >
-          <Trash2 className="size-3.5" />
-        </button>
-      ),
+      render: (d) =>
+        canWrite ? (
+          <button
+            onClick={() => removeDoc(d)}
+            title="Supprimer"
+            aria-label={`Supprimer le document ${d.name}`}
+            className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+          >
+            <Trash2 className="size-3.5" />
+          </button>
+        ) : null,
     },
   ];
 
@@ -330,9 +332,11 @@ export function DocumentsView() {
         title="Documents"
         subtitle="Gestion documentaire du portefeuille — titres, baux, assurances et échéances"
         actions={
-          <Button onClick={save} disabled={busy}>
-            <Upload className="size-4" /> Déposer un document
-          </Button>
+          canWrite ? (
+            <Button onClick={save} disabled={busy}>
+              <Upload className="size-4" /> Déposer un document
+            </Button>
+          ) : undefined
         }
       />
 
@@ -365,6 +369,7 @@ export function DocumentsView() {
       </div>
 
       {/* Zone de dépôt */}
+      {canWrite && (
       <SectionCard
         title="Déposer un document"
         subtitle="Glisser-déposer ou parcourir — fichier joints jusqu'à 1,1 Mo"
@@ -429,6 +434,7 @@ export function DocumentsView() {
           </Field>
         </div>
       </SectionCard>
+      )}
 
       {/* Filtres + tableau */}
       <SectionCard title="Registre documentaire" subtitle={`${filtered.length} document${filtered.length > 1 ? "s" : ""} affiché${filtered.length > 1 ? "s" : ""}`} bodyClassName="p-4">

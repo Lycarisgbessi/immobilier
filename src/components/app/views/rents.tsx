@@ -12,16 +12,19 @@ import {
   DUE_STATUS, DUE_STATUS_TONE, PAYMENT_METHODS, label,
 } from "@/lib/constants";
 import {
-  KpiCard, PageHeader, SectionCard, Money, Percent, StatusBadge, SkeletonCards, Field, inputCls, ProgressLux,
+  KpiCard, PageHeader, SectionCard, Money, Percent, StatusBadge, SkeletonCards, Field, inputCls, ProgressLux, useCanWrite,
 } from "@/components/app/ui/bits";
 import { DataTable, type Column } from "@/components/app/ui/data-table";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
 } from "@/components/ui/dialog";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
-import { Banknote, CalendarClock, Receipt, Wallet } from "lucide-react";
+import { Banknote, CalendarClock, Receipt, Wallet, BellRing, ListChecks, Download } from "lucide-react";
+import { toCsv, downloadCsv } from "@/lib/csv";
 import { cn } from "@/lib/utils";
+import { ReminderPrintDialog } from "./doc-templates";
 
 /* ——— Utilitaires ——— */
 
@@ -93,8 +96,20 @@ export function PaymentDialog({
     [leasesData]
   );
 
+  const { data: accountsData } = useQuery({
+    queryKey: ["accounts"],
+    queryFn: () => apiGet<{ accounts: { id: string; name: string; type: string }[] }>("/api/accounts"),
+    enabled: open,
+  });
+  const accounts = accountsData?.accounts ?? [];
+  // Compte par défaut selon le mode de paiement (caisse, mobile money, banque)
+  const accountForMethod = (method: string): string => {
+    const wantType = method === "CASH" ? "CASH" : method === "MOBILE_MONEY" ? "MOBILE_MONEY" : "BANK";
+    return accounts.find((a) => a.type === wantType)?.id ?? "";
+  };
+
   const [form, setForm] = React.useState({
-    amount: "", method: "CASH", date: toInputDate(new Date()), reference: "", notes: "", leaseId: "",
+    amount: "", method: "CASH", date: toInputDate(new Date()), reference: "", notes: "", leaseId: "", accountId: "",
   });
   const [busy, setBusy] = React.useState(false);
   const set = (k: string, v: string) => setForm((f) => ({ ...f, [k]: v }));
@@ -109,6 +124,7 @@ export function PaymentDialog({
       reference: "",
       notes: "",
       leaseId: defaultLeaseId ?? "",
+      accountId: "",
     });
   }, [open, due, defaultLeaseId]);
 
@@ -136,6 +152,7 @@ export function PaymentDialog({
           date: form.date,
           reference: form.reference || undefined,
           notes: form.notes || undefined,
+          accountId: form.accountId || undefined,
         }
       );
       toast.success(`Quittance ${res.invoiceNumber} émise`, {
@@ -147,6 +164,8 @@ export function PaymentDialog({
       await qc.invalidateQueries({ queryKey: ["leases"] });
       await qc.invalidateQueries({ queryKey: ["lease"] });
       await qc.invalidateQueries({ queryKey: ["tenants"] });
+      await qc.invalidateQueries({ queryKey: ["accounts"] });
+      await qc.invalidateQueries({ queryKey: ["tx"] });
       onSaved?.();
       onClose();
     } catch (e) {
@@ -215,9 +234,25 @@ export function PaymentDialog({
             />
           </Field>
           <Field label="Mode de paiement" required>
-            <select value={form.method} onChange={(e) => set("method", e.target.value)} className={inputCls}>
+            <select
+              value={form.method}
+              onChange={(e) => {
+                set("method", e.target.value);
+                // Aligne le compte par défaut sur le mode (espèces → caisse, etc.)
+                set("accountId", accountForMethod(e.target.value));
+              }}
+              className={inputCls}
+            >
               {Object.entries(PAYMENT_METHODS).map(([v, l]) => (
                 <option key={v} value={v}>{l}</option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Compte" optional hint="Alimente le solde de la caisse / banque / mobile money">
+            <select value={form.accountId} onChange={(e) => set("accountId", e.target.value)} className={inputCls}>
+              <option value="">Sans suivi de compte…</option>
+              {accounts.map((a) => (
+                <option key={a.id} value={a.id}>{a.name}</option>
               ))}
             </select>
           </Field>
@@ -243,9 +278,281 @@ export function PaymentDialog({
   );
 }
 
+/* ——— Encaissement groupé : une seule quittance, imputation oldest-first ——— */
+
+function BatchPaymentDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const qc = useQueryClient();
+  const { data: duesData, isLoading } = useQuery({
+    queryKey: ["dues"],
+    queryFn: () => apiGet<{ dues: DueItem[] }>("/api/dues"),
+    enabled: open,
+  });
+  const { data: accountsData } = useQuery({
+    queryKey: ["accounts"],
+    queryFn: () => apiGet<{ accounts: { id: string; name: string; type: string }[] }>("/api/accounts"),
+    enabled: open,
+  });
+  const accounts = accountsData?.accounts ?? [];
+  // Compte par défaut selon le mode de paiement (même logique que PaymentDialog)
+  const accountForMethod = (method: string): string => {
+    const wantType = method === "CASH" ? "CASH" : method === "MOBILE_MONEY" ? "MOBILE_MONEY" : "BANK";
+    return accounts.find((a) => a.type === wantType)?.id ?? "";
+  };
+
+  // Échéances non soldées (toutes périodes) : reste dû > 0
+  const unpaid = React.useMemo(
+    () =>
+      (duesData?.dues ?? [])
+        .filter((d) => d.status !== "PAID" && d.amount - d.paidAmount > 0)
+        .sort(
+          (a, b) =>
+            a.dueDate.localeCompare(b.dueDate) || (a.tenantName ?? "").localeCompare(b.tenantName ?? "")
+        ),
+    [duesData]
+  );
+
+  // Regroupement par locataire pour une sélection segmentée
+  const groups = React.useMemo(() => {
+    const map = new Map<string, DueItem[]>();
+    for (const d of unpaid) {
+      const key = d.tenantName ?? "Locataire inconnu";
+      const arr = map.get(key);
+      if (arr) arr.push(d);
+      else map.set(key, [d]);
+    }
+    return Array.from(map.entries());
+  }, [unpaid]);
+
+  const [selected, setSelected] = React.useState<Set<string>>(new Set());
+  const [form, setForm] = React.useState({
+    amount: "", method: "CASH", date: toInputDate(new Date()), reference: "", accountId: "",
+  });
+  const [busy, setBusy] = React.useState(false);
+  const set = (k: string, v: string) => setForm((f) => ({ ...f, [k]: v }));
+
+  const resteOf = (d: DueItem) => Math.max(0, d.amount - d.paidAmount);
+  const selectedTotal = React.useMemo(
+    () => unpaid.filter((d) => selected.has(d.id)).reduce((s, d) => s + resteOf(d), 0),
+    [unpaid, selected]
+  );
+
+  // Réinitialisation à chaque ouverture
+  React.useEffect(() => {
+    if (!open) return;
+    setSelected(new Set());
+    setForm({
+      amount: "", method: "CASH", date: toInputDate(new Date()), reference: "", accountId: "",
+    });
+  }, [open]);
+
+  /** Applique une nouvelle sélection et préremplit le montant au total. */
+  const applySelection = (next: Set<string>) => {
+    setSelected(next);
+    const total = unpaid.filter((d) => next.has(d.id)).reduce((s, d) => s + resteOf(d), 0);
+    setForm((f) => ({ ...f, amount: total > 0 ? String(total) : "" }));
+  };
+
+  const toggle = (id: string) => {
+    const next = new Set(selected);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    applySelection(next);
+  };
+
+  const toggleGroup = (items: DueItem[]) => {
+    const allSelected = items.every((d) => selected.has(d.id));
+    const next = new Set(selected);
+    for (const d of items) {
+      if (allSelected) next.delete(d.id);
+      else next.add(d.id);
+    }
+    applySelection(next);
+  };
+
+  async function save() {
+    const amount = Number(form.amount);
+    if (selected.size === 0) {
+      toast.error("Sélectionnez au moins une échéance.");
+      return;
+    }
+    if (!amount || amount <= 0) {
+      toast.error("Saisissez un montant valide.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await apiPost<{
+        invoiceId: string;
+        invoiceNumber: string;
+        allocations: { dueId: string; amount: number; status: string }[];
+      }>("/api/payments", {
+        dueIds: Array.from(selected),
+        amount,
+        method: form.method,
+        date: form.date,
+        reference: form.reference || undefined,
+        accountId: form.accountId || undefined,
+      });
+      const n = res.allocations?.length ?? selected.size;
+      toast.success(
+        `Quittance ${res.invoiceNumber} émise — ${n} échéance${n > 1 ? "s" : ""} imputée${n > 1 ? "s" : ""}`,
+        { description: `${fmtMoney(amount)} encaissés, imputés aux échéances les plus anciennes d'abord.` }
+      );
+      await qc.invalidateQueries({ queryKey: ["dues"] });
+      await qc.invalidateQueries({ queryKey: ["payments"] });
+      await qc.invalidateQueries({ queryKey: ["dashboard"] });
+      await qc.invalidateQueries({ queryKey: ["leases"] });
+      await qc.invalidateQueries({ queryKey: ["tenants"] });
+      await qc.invalidateQueries({ queryKey: ["accounts"] });
+      await qc.invalidateQueries({ queryKey: ["tx"] });
+      onClose();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Erreur d'encaissement groupé");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-[560px]">
+        <DialogHeader>
+          <DialogTitle>Encaissement groupé</DialogTitle>
+          <DialogDescription>
+            Un seul encaissement, une seule quittance — le montant est imputé aux échéances les plus
+            anciennes d&apos;abord.
+          </DialogDescription>
+        </DialogHeader>
+
+        {isLoading ? (
+          <div className="space-y-2">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <div key={i} className="lux-skeleton h-11 rounded-md bg-secondary" style={{ opacity: 1 - i * 0.12 }} />
+            ))}
+          </div>
+        ) : unpaid.length === 0 ? (
+          <p className="py-6 text-center text-[13.5px] text-muted-foreground">
+            Aucune échéance impayée — tout est à jour.
+          </p>
+        ) : (
+          <>
+            {/* Sélection des échéances, segmentée par locataire */}
+            <div
+              className="max-h-72 overflow-y-auto rounded-[10px] border"
+              role="group"
+              aria-label="Échéances impayées"
+            >
+              {groups.map(([tenant, items]) => {
+                const groupSelected = items.filter((d) => selected.has(d.id)).length;
+                const groupTotal = items.reduce((s, d) => s + resteOf(d), 0);
+                return (
+                  <div key={tenant}>
+                    <label className="flex items-center gap-2.5 border-b bg-secondary/60 px-3 py-2 text-[12.5px] font-medium">
+                      <Checkbox
+                        checked={groupSelected === items.length ? true : groupSelected > 0 ? "indeterminate" : false}
+                        onCheckedChange={() => toggleGroup(items)}
+                        aria-label={`Sélectionner toutes les échéances de ${tenant}`}
+                      />
+                      <span className="flex-1 truncate">{tenant}</span>
+                      <span className="tnum shrink-0 text-[12px] text-muted-foreground">
+                        {items.length} échéance{items.length > 1 ? "s" : ""} · <Money value={groupTotal} short />
+                      </span>
+                    </label>
+                    {items.map((d) => (
+                      <label
+                        key={d.id}
+                        className="flex items-center gap-2.5 border-b px-3 py-2 text-[12.5px] transition-colors last:border-0 hover:bg-secondary/40"
+                      >
+                        <Checkbox
+                          checked={selected.has(d.id)}
+                          onCheckedChange={() => toggle(d.id)}
+                          aria-label={`Sélectionner l'échéance du ${fmtDate(d.dueDate)}`}
+                        />
+                        <span className="tnum w-[86px] shrink-0 text-muted-foreground">{fmtDate(d.dueDate)}</span>
+                        <span className="hidden flex-1 truncate text-muted-foreground sm:block">
+                          {d.propertyName ?? "—"}
+                        </span>
+                        <span className="ml-auto shrink-0">
+                          <Money value={resteOf(d)} className="font-medium" />
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Récapitulatif de sélection */}
+            <div className="flex flex-wrap items-baseline justify-between gap-2 rounded-[10px] border bg-secondary/40 px-4 py-2.5 text-[13px]">
+              <span>
+                <span className="tnum font-medium">{selected.size}</span> échéance{selected.size > 1 ? "s" : ""}{' '}sélectionnée{selected.size > 1 ? "s" : ""}
+              </span>
+              <span className="tnum">
+                Total sélectionné : <span className="font-medium"><Money value={selectedTotal} /></span>
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-4">
+              <Field
+                label="Montant encaissé (GNF)"
+                required
+                hint="Prérempli au total, modifiable — l'excédent devient une avance"
+              >
+                <input
+                  type="number"
+                  min="0"
+                  value={form.amount}
+                  onChange={(e) => set("amount", e.target.value)}
+                  className={inputCls}
+                />
+              </Field>
+              <Field label="Mode de paiement" required>
+                <select
+                  value={form.method}
+                  onChange={(e) => {
+                    set("method", e.target.value);
+                    set("accountId", accountForMethod(e.target.value));
+                  }}
+                  className={inputCls}
+                >
+                  {Object.entries(PAYMENT_METHODS).map(([v, l]) => (
+                    <option key={v} value={v}>{l}</option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Compte" optional hint="Alimente le solde du compte">
+                <select value={form.accountId} onChange={(e) => set("accountId", e.target.value)} className={inputCls}>
+                  <option value="">Sans suivi de compte…</option>
+                  {accounts.map((a) => (
+                    <option key={a.id} value={a.id}>{a.name}</option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Date" required>
+                <input type="date" value={form.date} onChange={(e) => set("date", e.target.value)} className={inputCls} />
+              </Field>
+              <Field label="Référence" optional hint="N° de chèque, de transaction…" className="col-span-2">
+                <input value={form.reference} onChange={(e) => set("reference", e.target.value)} className={inputCls} />
+              </Field>
+            </div>
+          </>
+        )}
+
+        <DialogFooter>
+          <Button variant="ghost" onClick={onClose}>Annuler</Button>
+          <Button onClick={save} disabled={busy || selected.size === 0}>
+            <Banknote className="size-4" /> {busy ? "Encaissement…" : "Encaisser la sélection"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 /* ——— Écran principal ——— */
 
 export function RentsView() {
+  const canWrite = useCanWrite();
   const createKind = useApp((s) => s.createKind);
   const openCreate = useApp((s) => s.openCreate);
 
@@ -254,6 +561,8 @@ export function RentsView() {
   const [payDue, setPayDue] = React.useState<DueItem | null>(null);
   const [payOpen, setPayOpen] = React.useState(false);
   const [freeOpen, setFreeOpen] = React.useState(false); // encaissement sans échéance
+  const [batchOpen, setBatchOpen] = React.useState(false); // encaissement groupé
+  const [reminder, setReminder] = React.useState<{ leaseId: string; tenantName: string; propertyName: string | null } | null>(null);
 
   const { data: duesData, isLoading: duesLoading } = useQuery({
     queryKey: ["dues"],
@@ -274,6 +583,47 @@ export function RentsView() {
 
   const dues = React.useMemo(() => duesData?.dues ?? [], [duesData]);
   const payments = React.useMemo(() => paymentsData ?? [], [paymentsData]);
+
+  /* Slot de navigation dueId : ouvrir l'encaissement d'une échéance précise depuis
+   * le shell / la palette de commandes. Accès défensif au champ tant que le merge
+   * du store n'est pas appliqué (slot ajouté par le chantier parallèle 14-D). */
+  const dueId = useApp((s) => (s as { dueId?: string | null }).dueId ?? null);
+  const consumeDueId = React.useCallback(() => {
+    useApp.setState({ dueId: null } as unknown as Partial<ReturnType<typeof useApp.getState>>);
+  }, []);
+  const dueIdConsumedRef = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    if (!dueId) {
+      dueIdConsumedRef.current = null;
+      return;
+    }
+    // Garde StrictMode : ne pas traiter deux fois le même slot
+    if (dueIdConsumedRef.current === dueId) return;
+    const d = dues.find((x) => x.id === dueId);
+    if (!d) {
+      // Liste chargée et échéance introuvable : on consomme le slot sans ouvrir
+      if (duesData !== undefined) {
+        dueIdConsumedRef.current = dueId;
+        consumeDueId();
+      }
+      return;
+    }
+    dueIdConsumedRef.current = dueId;
+    setPayDue(d);
+    setPayOpen(true);
+    consumeDueId();
+  }, [dueId, dues, duesData, consumeDueId]);
+
+  // Échéances impayées du bail ciblé par la relance (toutes périodes)
+  const reminderDues = React.useMemo(
+    () =>
+      reminder
+        ? dues
+            .filter((x) => x.leaseId === reminder.leaseId && x.amount - x.paidAmount > 0)
+            .sort((a, b) => a.dueDate.localeCompare(b.dueDate))
+        : [],
+    [dues, reminder]
+  );
 
   /* KPI */
   const now = new Date();
@@ -299,6 +649,29 @@ export function RentsView() {
     () => (statusFilter ? dues.filter((d) => d.status === statusFilter) : dues),
     [dues, statusFilter]
   );
+
+  /* Export CSV de l'échéancier affiché (filtre statut appliqué) — echeancier-AAAAAMJJ.csv */
+  function exportDuesCsv() {
+    if (filteredDues.length === 0) {
+      toast.info("Aucune échéance à exporter.");
+      return;
+    }
+    const csv = toCsv(
+      ["Date d'échéance", "Locataire", "Bien", "Montant", "Encaissé", "Statut"],
+      filteredDues.map((d) => [
+        toInputDate(d.dueDate),
+        d.tenantName ?? "",
+        d.propertyName ?? "",
+        d.amount,
+        d.paidAmount,
+        label(DUE_STATUS, d.status),
+      ])
+    );
+    const d = new Date();
+    const p = (n: number) => String(n).padStart(2, "0");
+    downloadCsv(`echeancier-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}.csv`, csv);
+    toast.success("Export CSV téléchargé");
+  }
 
   function openPay(d: DueItem) {
     setPayDue(d);
@@ -367,19 +740,43 @@ export function RentsView() {
       key: "actions",
       label: "",
       align: "right",
-      width: "110px",
-      render: (d) =>
-        d.amount - d.paidAmount > 0 ? (
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-7 text-[12px]"
-            onClick={() => openPay(d)}
-            aria-label={`Encaisser l'échéance du ${fmtDate(d.dueDate)}`}
-          >
-            <Banknote className="size-3.5" /> Encaisser
-          </Button>
-        ) : null,
+      width: "196px",
+      render: (d) => {
+        if (!canWrite) return null;
+        if (d.amount - d.paidAmount <= 0) return null;
+        const remindable = d.status === "LATE" || d.status === "PARTIAL";
+        return (
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
+            {remindable && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-7 px-2 text-[12px]"
+                onClick={() =>
+                  setReminder({
+                    leaseId: d.leaseId,
+                    tenantName: d.tenantName ?? "Locataire",
+                    propertyName: d.propertyName ?? null,
+                  })
+                }
+                aria-label={`Lettre de relance pour l'échéance du ${fmtDate(d.dueDate)}`}
+                title="Lettre de relance imprimable"
+              >
+                <BellRing className="size-3.5" /> Relance
+              </Button>
+            )}
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 text-[12px]"
+              onClick={() => openPay(d)}
+              aria-label={`Encaisser l'échéance du ${fmtDate(d.dueDate)}`}
+            >
+              <Banknote className="size-3.5" /> Encaisser
+            </Button>
+          </div>
+        );
+      },
     },
   ];
 
@@ -438,9 +835,21 @@ export function RentsView() {
         title="Loyers et encaissements"
         subtitle="Échéanciers, encaissements et quittances"
         actions={
-          <Button onClick={() => setFreeOpen(true)}>
-            <Banknote className="size-4" /> Encaisser
-          </Button>
+          <>
+            <Button variant="outline" onClick={exportDuesCsv}>
+              <Download className="size-4" /> Exporter CSV
+            </Button>
+            {canWrite && (
+              <>
+                <Button variant="outline" onClick={() => setBatchOpen(true)}>
+                  <ListChecks className="size-4" /> Encaissement groupé
+                </Button>
+                <Button onClick={() => setFreeOpen(true)}>
+                  <Banknote className="size-4" /> Encaisser
+                </Button>
+              </>
+            )}
+          </>
         }
       />
 
@@ -566,6 +975,14 @@ export function RentsView() {
       {/* Dialogs */}
       <PaymentDialog open={payOpen} due={payDue} onClose={() => setPayOpen(false)} />
       <PaymentDialog open={freeOpen} due={null} onClose={() => setFreeOpen(false)} />
+      <BatchPaymentDialog open={batchOpen} onClose={() => setBatchOpen(false)} />
+      <ReminderPrintDialog
+        open={!!reminder}
+        onClose={() => setReminder(null)}
+        tenantName={reminder?.tenantName ?? ""}
+        propertyName={reminder?.propertyName ?? null}
+        dues={reminderDues}
+      />
     </div>
   );
 }

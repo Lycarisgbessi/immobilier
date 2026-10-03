@@ -8,12 +8,12 @@ import { apiGet, apiPost, apiPatch, apiDelete } from "@/lib/client";
 import { useApp } from "@/lib/store";
 import type { ChargeItem, PropertyItem } from "@/lib/types";
 import {
-  KpiCard, PageHeader, SectionCard, Money, StatusBadge, Field, inputCls, SkeletonRows,
+  KpiCard, PageHeader, SectionCard, Money, StatusBadge, Field, inputCls, ProgressLux, SkeletonRows, useCanWrite,
 } from "@/components/app/ui/bits";
 import { DataTable, type Column } from "@/components/app/ui/data-table";
 import { CategoryPie } from "@/components/app/ui/charts";
 import { CHARGE_CATEGORIES, CHARGE_FREQUENCIES, CHARGE_STATUS_TONE, label } from "@/lib/constants";
-import { fmtDate, toInputDate } from "@/lib/format";
+import { fmtDate, fmtMoneyShort, toInputDate } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
@@ -48,6 +48,7 @@ function PropertyOptions({ properties }: { properties: PropertyItem[] }) {
 }
 
 export function ChargesView() {
+  const canWrite = useCanWrite();
   const qc = useQueryClient();
   const createKind = useApp((s) => s.createKind);
   const openCreate = useApp((s) => s.openCreate);
@@ -97,21 +98,32 @@ export function ChargesView() {
     const oneYearAgo = new Date(now.getFullYear() - 1, now.getMonth(), now.getDate());
     let last12 = 0;
     let month = 0;
+    let monthPaid = 0;
     let toPay = 0;
     let toPayCount = 0;
     let budget = 0;
     for (const c of charges) {
       const d = new Date(c.date);
+      const inMonth =
+        !isNaN(d.getTime()) && d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth();
       if (!isNaN(d.getTime()) && d >= oneYearAgo) last12 += c.amount;
-      if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth()) month += c.amount;
+      if (inMonth) {
+        month += c.amount;
+        if (c.status === "PAID") monthPaid += c.amount;
+      }
       if (c.status === "TO_PAY") {
         toPay += c.amount;
         toPayCount += 1;
       }
       if (c.frequency === "MONTHLY" && c.budget != null) budget += c.budget;
     }
-    return { last12, month, toPay, toPayCount, budget };
+    return { last12, month, monthPaid, toPay, toPayCount, budget };
   }, [charges]);
+
+  // Budget vs réalisé : ton selon la part du budget mensuel consommée
+  const budgetRatio = kpis.budget > 0 ? kpis.monthPaid / kpis.budget : 0;
+  const budgetTone: "success" | "warning" | "danger" =
+    budgetRatio < 0.8 ? "success" : budgetRatio < 1 ? "warning" : "danger";
 
   // Répartition par catégorie (top 6, montants filtrés)
   const byCat = React.useMemo(() => {
@@ -203,7 +215,7 @@ export function ChargesView() {
             label={c.status === "PAID" ? "Payée" : "À payer"}
             tone={CHARGE_STATUS_TONE[c.status] ?? "neutral"}
           />
-          {c.status === "TO_PAY" && (
+          {canWrite && c.status === "TO_PAY" && (
             <Button
               variant="outline"
               size="sm"
@@ -236,16 +248,17 @@ export function ChargesView() {
       label: "",
       align: "right",
       width: "56px",
-      render: (c) => (
-        <button
-          onClick={() => removeCharge(c)}
-          title="Supprimer"
-          aria-label={`Supprimer la charge ${c.label}`}
-          className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
-        >
-          <Trash2 className="size-3.5" />
-        </button>
-      ),
+      render: (c) =>
+        canWrite ? (
+          <button
+            onClick={() => removeCharge(c)}
+            title="Supprimer"
+            aria-label={`Supprimer la charge ${c.label}`}
+            className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+          >
+            <Trash2 className="size-3.5" />
+          </button>
+        ) : null,
     },
   ];
 
@@ -255,9 +268,11 @@ export function ChargesView() {
         title="Charges et dépenses"
         subtitle="Charges récurrentes et ponctuelles du portefeuille — suivi budgétaire et refacturation"
         actions={
-          <Button onClick={() => setCreateOpen(true)}>
-            <Plus className="size-4" /> Nouvelle charge
-          </Button>
+          canWrite ? (
+            <Button onClick={() => setCreateOpen(true)}>
+              <Plus className="size-4" /> Nouvelle charge
+            </Button>
+          ) : undefined
         }
       />
 
@@ -284,11 +299,25 @@ export function ChargesView() {
           loading={isLoading}
         />
         <KpiCard
-          label="Budget prévisionnel mensuel"
-          value={<Money value={kpis.budget} short />}
-          hint="Somme des charges récurrentes mensuelles"
+          label="Budget vs réalisé"
+          value={
+            kpis.budget > 0 ? (
+              <Money value={kpis.budget} short />
+            ) : (
+              <Money value={kpis.monthPaid} short />
+            )
+          }
+          hint={
+            kpis.budget > 0
+              ? `Réalisé ce mois : ${fmtMoneyShort(kpis.monthPaid)} — ${Math.round(budgetRatio * 100)} % du budget`
+              : "Charges payées du mois — aucun budget mensuel défini"
+          }
           loading={isLoading}
-        />
+        >
+          {kpis.budget > 0 && (
+            <ProgressLux value={budgetRatio} tone={budgetTone} className="mt-3" />
+          )}
+        </KpiCard>
       </div>
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
@@ -353,9 +382,11 @@ export function ChargesView() {
             emptyTitle="Aucune charge"
             emptyHint="Enregistrez une charge récurrente ou ponctuelle pour suivre vos dépenses."
             emptyAction={
-              <Button onClick={() => setCreateOpen(true)}>
-                <Plus className="size-4" /> Nouvelle charge
-              </Button>
+              canWrite ? (
+                <Button onClick={() => setCreateOpen(true)}>
+                  <Plus className="size-4" /> Nouvelle charge
+                </Button>
+              ) : undefined
             }
             columns={columns}
             initialSort={{ key: "date", dir: "desc" }}
@@ -411,6 +442,7 @@ function ChargeCreateDialog({
     category: "MAINTENANCE",
     label: "",
     amount: "",
+    budget: "",
     frequency: "ONE_TIME",
     date: toInputDate(new Date()),
     paidBy: "OWNER",
@@ -446,6 +478,7 @@ function ChargeCreateDialog({
         category: form.category,
         label: form.label.trim(),
         amount: Number(form.amount),
+        budget: form.budget.trim() ? Number(form.budget.replace(/\s/g, "")) : undefined,
         frequency: form.frequency,
         date: form.date,
         paidBy: form.paidBy,
@@ -466,6 +499,7 @@ function ChargeCreateDialog({
         category: "MAINTENANCE",
         label: "",
         amount: "",
+        budget: "",
         frequency: "ONE_TIME",
         date: toInputDate(new Date()),
         paidBy: "OWNER",
@@ -543,6 +577,20 @@ function ChargeCreateDialog({
               className={inputCls}
             />
           </Field>
+          <Field
+            label="Budget mensuel (GNF)"
+            optional
+            hint={form.frequency !== "MONTHLY" ? "Pertinent surtout pour les charges mensuelles" : "Comparé au réalisé dans le tableau de bord"}
+          >
+            <input
+              type="number"
+              min="0"
+              value={form.budget}
+              onChange={(e) => set("budget", e.target.value)}
+              className={inputCls}
+              placeholder="Ex. 250000"
+            />
+          </Field>
           <Field label="Date">
             <input type="date" value={form.date} onChange={(e) => set("date", e.target.value)} className={inputCls} />
           </Field>
@@ -561,7 +609,7 @@ function ChargeCreateDialog({
           <Field label="Fournisseur" optional>
             <input value={form.supplier} onChange={(e) => set("supplier", e.target.value)} className={inputCls} />
           </Field>
-          <label className="flex items-center gap-2 self-end pb-2.5 text-[13px]">
+          <label className="col-span-2 flex items-center gap-2 self-end pb-2.5 text-[13px]">
             <input
               type="checkbox"
               checked={form.rebillable}

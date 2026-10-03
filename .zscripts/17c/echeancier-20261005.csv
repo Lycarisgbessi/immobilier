@@ -1,0 +1,144 @@
+﻿Date d'échéance;Locataire;Bien;Montant;Encaissé;Statut
+2028-03-05;Sara Koulibaly;Appartement 3A;4200000;4150000;Partiel
+2028-02-05;Sara Koulibaly;Appartement 3A;4200000;4200000;Payé
+2028-01-05;Sara Koulibaly;Appartement 3A;4200000;0;À venir
+2028-01-01;Aissata Barry;Appartement 2A;4000000;0;À venir
+2027-12-05;Sara Koulibaly;Appartement 3A;4200000;0;À venir
+2027-12-01;Aissata Barry;Appartement 2A;4000000;0;À venir
+2027-11-05;Sara Koulibaly;Appartement 3A;4200000;0;À venir
+2027-11-01;Aissata Barry;Appartement 2A;4000000;0;À venir
+2027-10-05;Sara Koulibaly;Appartement 3A;4200000;0;À venir
+2027-10-01;Aissata Barry;Appartement 2A;4000000;0;À venir
+2027-09-05;Sara Koulibaly;Appartement 3A;4200000;0;À venir
+2027-09-01;Aissata Barry;Appartement 2A;4000000;0;À venir
+2027-08-05;Sara Koulibaly;Appartement 3A;4200000;0;À venir
+2027-08-01;Aissata Barry;Appartement 2A;4000000;0;À venir
+2027-08-01;Aissata Barry;Appartement 2B;1000000;0;À venir
+2027-07-05;Sara Koulibaly;Appartement 3A;4200000;0;À venir
+2027-07-01;Aissata Barry;Appartement 2A;4000000;0;À venir
+2027-07-01;Aissata Barry;Appartement 2B;1000000;0;À venir
+2027-06-05;Sara Koulibaly;Appartement 3A;4200000;0;À venir
+2027-06-01;Aissata Barry;Appartement 2A;4000000;0;À venir
+2027-06-01;Aissata Barry;Appartement 2B;1000000;0;À venir
+2027-05-05;Sara Koulibaly;Appartement 3A;4200000;0;À venir
+2027-05-01;Aissata Barry;Appartement 2A;4000000;0;À venir
+2027-05-01;Aissata Barry;Appartement 2B;1000000;0;À venir
+2027-04-05;Sara Koulibaly;Appartement 3A;4200000;0;À venir
+2027-04-01;Aissata Barry;Appartement 2A;4000000;0;À venir
+2027-04-01;Aissata Barry;Appartement 2B;1000000;0;À venir
+2027-03-01;Aissata Barry;Appartement 2A;4000000;0;À venir
+2027-03-01;Aissata Barry;Appartement 2B;1000000;0;À venir
+2027-02-01;Aissata Barry;Appartement 2A;4000000;0;À venir
+2027-02-01;Aissata Barry;Appartement 2B;1000000;0;À venir
+2027-01-01;Aissata Barry;Appartement 2B;1000000;0;À venir
+2026-12-01;Aissata Barry;Appartement 2A;4000000;0;À venir
+2026-12-01;Mamadou Lamine Sy;Appartement 2B;3800000;0;À venir
+2026-12-01;Thierno Souleymane Diallo;Villa Riviera;12000000;0;À venir
+2026-12-01;Cellcom Guinée SA;Bureaux Almamya;15000000;0;À venir
+2026-12-01;Aissata Barry;Appartement 2B;1000000;0;À venir
+2026-11-10;Groupe Fouta Trading SA;Appartement 3B;4500000;0;À venir
+2026-11-05;Mariama Bah;Appartement 1A;3800000;0;À venir
+2026-11-05;Ibrahima Sory Camara;Appartement 1B;3500000;0;À venir
+2026-11-05;Sara Koulibaly;Appartement 3A;4200000;0;À venir
+2026-11-01;Aissata Barry;Appartement 2A;4000000;0;À venir
+2026-11-01;Mamadou Lamine Sy;Appartement 2B;3800000;0;À venir
+2026-11-01;Thierno Souleymane Diallo;Villa Riviera;12000000;0;À venir
+2026-11-01;Cellcom Guinée SA;Bureaux Almamya;15000000;0;À venir
+2026-11-01;Aissata Barry;Appartement 2B;1000000;0;À venir
+2026-10-10;Groupe Fouta Trading SA;Appartement 3B;4500000;0;À venir
+2026-10-05;Mariama Bah;Appartement 1A;3800000;0;À venir
+2026-10-05;Ibrahima Sory Camara;Appartement 1B;3500000;0;À venir
+2026-10-05;Sara Koulibaly;Appartement 3A;4200000;0;À venir
+2026-10-01;Aissata Barry;Appartement 2A;4000000;4000000;Payé
+2026-10-01;Mamadou Lamine Sy;Appartement 2B;3800000;3800000;Payé
+2026-10-01;Thierno Souleymane Diallo;Villa Riviera;12000000;0;En retard
+2026-10-01;Cellcom Guinée SA;Bureaux Almamya;15000000;15000000;Payé
+2026-10-01;Aissata Barry;Appartement 2B;1000000;0;En retard
+2026-09-30;Mariama Bah;Appartement 1A;3800000;0;En retard
+2026-09-10;Groupe Fouta Trading SA;Appartement 3B;4500000;4500000;Payé
+2026-09-05;Mariama Bah;Appartement 1A;3800000;3800000;Payé
+2026-09-05;Ibrahima Sory Camara;Appartement 1B;3500000;3500000;Payé
+2026-09-05;Sara Koulibaly;Appartement 3A;4200000;4200000;Payé
+2026-09-01;Aissata Barry;Appartement 2A;4000000;0;En retard
+2026-09-01;Mamadou Lamine Sy;Appartement 2B;3800000;3800000;Payé
+2026-09-01;Thierno Souleymane Diallo;Villa Riviera;12000000;12000000;Payé
+2026-09-01;Cellcom Guinée SA;Bureaux Almamya;15000000;15000000;Payé
+2026-09-01;Aissata Barry;Appartement 2B;1000000;0;En retard
+2026-08-10;Groupe Fouta Trading SA;Appartement 3B;4500000;4500000;Payé
+2026-08-05;Mariama Bah;Appartement 1A;3800000;3800000;Payé
+2026-08-05;Ibrahima Sory Camara;Appartement 1B;3500000;0;En retard
+2026-08-05;Sara Koulibaly;Appartement 3A;4200000;4200000;Payé
+2026-08-01;Aissata Barry;Appartement 2A;4000000;4000000;Payé
+2026-08-01;Mamadou Lamine Sy;Appartement 2B;3800000;3800000;Payé
+2026-08-01;Thierno Souleymane Diallo;Villa Riviera;12000000;12000000;Payé
+2026-08-01;Cellcom Guinée SA;Bureaux Almamya;15000000;15000000;Payé
+2026-08-01;Aissata Barry;Appartement 2B;1000000;0;En retard
+2026-07-10;Groupe Fouta Trading SA;Appartement 3B;4500000;4500000;Payé
+2026-07-05;Mariama Bah;Appartement 1A;3800000;3800000;Payé
+2026-07-05;Ibrahima Sory Camara;Appartement 1B;3500000;3500000;Payé
+2026-07-05;Sara Koulibaly;Appartement 3A;4200000;4200000;Payé
+2026-07-01;Aissata Barry;Appartement 2A;4000000;0;En retard
+2026-07-01;Mamadou Lamine Sy;Appartement 2B;3800000;3800000;Payé
+2026-07-01;Thierno Souleymane Diallo;Villa Riviera;12000000;12000000;Payé
+2026-07-01;Cellcom Guinée SA;Bureaux Almamya;15000000;15000000;Payé
+2026-07-01;Aissata Barry;Appartement 2B;1000000;0;En retard
+2026-06-10;Groupe Fouta Trading SA;Appartement 3B;4500000;4500000;Payé
+2026-06-05;Mariama Bah;Appartement 1A;3800000;3800000;Payé
+2026-06-05;Ibrahima Sory Camara;Appartement 1B;3500000;3500000;Payé
+2026-06-05;Sara Koulibaly;Appartement 3A;4200000;4200000;Payé
+2026-06-01;Aissata Barry;Appartement 2A;4000000;4000000;Payé
+2026-06-01;Mamadou Lamine Sy;Appartement 2B;3800000;3800000;Payé
+2026-06-01;Thierno Souleymane Diallo;Villa Riviera;12000000;12000000;Payé
+2026-06-01;Cellcom Guinée SA;Bureaux Almamya;15000000;15000000;Payé
+2026-06-01;Aissata Barry;Appartement 2B;1000000;0;En retard
+2026-05-10;Groupe Fouta Trading SA;Appartement 3B;4500000;4500000;Payé
+2026-05-05;Mariama Bah;Appartement 1A;3800000;3800000;Payé
+2026-05-05;Ibrahima Sory Camara;Appartement 1B;3500000;3500000;Payé
+2026-05-05;Sara Koulibaly;Appartement 3A;4200000;4200000;Payé
+2026-05-01;Aissata Barry;Appartement 2A;4000000;4000000;Payé
+2026-05-01;Mamadou Lamine Sy;Appartement 2B;3800000;3800000;Payé
+2026-05-01;Thierno Souleymane Diallo;Villa Riviera;12000000;12000000;Payé
+2026-05-01;Cellcom Guinée SA;Bureaux Almamya;15000000;15000000;Payé
+2026-05-01;Aissata Barry;Appartement 2B;1000000;0;En retard
+2026-04-10;Groupe Fouta Trading SA;Appartement 3B;4500000;4500000;Payé
+2026-04-05;Mariama Bah;Appartement 1A;3800000;3800000;Payé
+2026-04-05;Ibrahima Sory Camara;Appartement 1B;3500000;3500000;Payé
+2026-04-05;Sara Koulibaly;Appartement 3A;4200000;4200000;Payé
+2026-04-01;Aissata Barry;Appartement 2A;4000000;4000000;Payé
+2026-04-01;Mamadou Lamine Sy;Appartement 2B;3800000;3800000;Payé
+2026-04-01;Thierno Souleymane Diallo;Villa Riviera;12000000;12000000;Payé
+2026-04-01;Cellcom Guinée SA;Bureaux Almamya;15000000;15000000;Payé
+2026-04-01;Aissata Barry;Appartement 2B;1000000;0;En retard
+2026-03-05;Mariama Bah;Appartement 1A;3800000;3800000;Payé
+2026-03-05;Ibrahima Sory Camara;Appartement 1B;3500000;3500000;Payé
+2026-03-05;Sara Koulibaly;Appartement 3A;4200000;4200000;Payé
+2026-03-01;Aissata Barry;Appartement 2A;4000000;4000000;Payé
+2026-03-01;Mamadou Lamine Sy;Appartement 2B;3800000;3800000;Payé
+2026-03-01;Thierno Souleymane Diallo;Villa Riviera;12000000;12000000;Payé
+2026-03-01;Cellcom Guinée SA;Bureaux Almamya;15000000;15000000;Payé
+2026-03-01;Aissata Barry;Appartement 2B;1000000;0;En retard
+2026-02-05;Mariama Bah;Appartement 1A;3800000;3800000;Payé
+2026-02-05;Ibrahima Sory Camara;Appartement 1B;3500000;3500000;Payé
+2026-02-01;Aissata Barry;Appartement 2A;4000000;4000000;Payé
+2026-02-01;Mamadou Lamine Sy;Appartement 2B;3800000;3800000;Payé
+2026-02-01;Thierno Souleymane Diallo;Villa Riviera;12000000;12000000;Payé
+2026-02-01;Cellcom Guinée SA;Bureaux Almamya;15000000;15000000;Payé
+2026-02-01;Aissata Barry;Appartement 2B;1000000;0;En retard
+2026-01-05;Mariama Bah;Appartement 1A;3800000;3800000;Payé
+2026-01-01;Aissata Barry;Appartement 2A;4000000;4000000;Payé
+2026-01-01;Mamadou Lamine Sy;Appartement 2B;3800000;3800000;Payé
+2026-01-01;Thierno Souleymane Diallo;Villa Riviera;12000000;12000000;Payé
+2026-01-01;Cellcom Guinée SA;Bureaux Almamya;15000000;15000000;Payé
+2026-01-01;Aissata Barry;Appartement 2B;1000000;0;En retard
+2025-12-05;Mariama Bah;Appartement 1A;3800000;3800000;Payé
+2025-12-01;Mamadou Lamine Sy;Appartement 2B;3800000;3800000;Payé
+2025-12-01;Thierno Souleymane Diallo;Villa Riviera;12000000;12000000;Payé
+2025-12-01;Aissata Barry;Appartement 2B;1000000;0;En retard
+2025-11-01;Mamadou Lamine Sy;Appartement 2B;3800000;3800000;Payé
+2025-11-01;Thierno Souleymane Diallo;Villa Riviera;12000000;12000000;Payé
+2025-11-01;Aissata Barry;Appartement 2B;1000000;1000000;Payé
+2025-10-01;Mamadou Lamine Sy;Appartement 2B;3800000;3800000;Payé
+2025-10-01;Aissata Barry;Appartement 2B;1000000;1000000;Payé
+2025-09-01;Mamadou Lamine Sy;Appartement 2B;3800000;3800000;Payé
+2025-08-01;Mamadou Lamine Sy;Appartement 2B;3800000;3800000;Payé
+2025-07-01;Mamadou Lamine Sy;Appartement 2B;3800000;3800000;Payé

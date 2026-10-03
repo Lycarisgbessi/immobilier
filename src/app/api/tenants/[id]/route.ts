@@ -1,9 +1,29 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getAgencyId } from "@/lib/agency";
+import { getSessionUser, isAdmin, isStaff } from "@/lib/auth";
+import { writeAudit } from "@/lib/audit";
 import { daysBetween } from "@/lib/format";
 
 type Params = { params: Promise<{ id: string }> };
+
+async function requireStaff(): Promise<NextResponse | null> {
+  const user = await getSessionUser();
+  if (!user) return NextResponse.json({ error: "Session requise" }, { status: 401 });
+  if (!isStaff(user.role)) {
+    return NextResponse.json({ error: "Action réservée au personnel" }, { status: 403 });
+  }
+  return null;
+}
+
+async function requireAdmin(): Promise<NextResponse | null> {
+  const user = await getSessionUser();
+  if (!user) return NextResponse.json({ error: "Session requise" }, { status: 401 });
+  if (!isAdmin(user.role)) {
+    return NextResponse.json({ error: "Action réservée aux administrateurs" }, { status: 403 });
+  }
+  return null;
+}
 
 export async function GET(_req: NextRequest, { params }: Params) {
   try {
@@ -66,14 +86,28 @@ export async function GET(_req: NextRequest, { params }: Params) {
 
 export async function PATCH(req: NextRequest, { params }: Params) {
   try {
+    const guard = await requireStaff();
+    if (guard) return guard;
+
     const { id } = await params;
     const agencyId = await getAgencyId();
     const body = await req.json();
     const data: Record<string, unknown> = {};
-    for (const f of ["name", "type", "email", "phone", "idNumber", "profession", "employer", "guarantor", "address", "notes"]) {
+    // name est non nullable : on n'accepte qu'une valeur non vide ; les autres champs peuvent être vidés
+    if (body.name !== undefined && String(body.name).trim() !== "") data.name = body.name;
+    for (const f of ["type", "email", "phone", "idNumber", "profession", "employer", "guarantor", "address", "notes"]) {
       if (body[f] !== undefined) data[f] = body[f] || null;
     }
-    await db.tenant.updateMany({ where: { id, agencyId }, data: data as never });
+    if (Object.keys(data).length === 0) return NextResponse.json({ ok: true });
+    const res = await db.tenant.updateMany({ where: { id, agencyId }, data: data as never });
+    if (res.count === 0) return NextResponse.json({ error: "Locataire introuvable" }, { status: 404 });
+    await writeAudit(db, {
+      action: "UPDATE",
+      entity: "Tenant",
+      entityId: id,
+      label: String(data.name ?? "Locataire"),
+      details: { fields: Object.keys(data) },
+    });
     return NextResponse.json({ ok: true });
   } catch (e) {
     console.error(e);
@@ -83,12 +117,24 @@ export async function PATCH(req: NextRequest, { params }: Params) {
 
 export async function DELETE(_req: NextRequest, { params }: Params) {
   try {
+    const guard = await requireAdmin();
+    if (guard) return guard;
+
     const { id } = await params;
-    const count = await db.lease.count({ where: { tenantId: id } });
+    const agencyId = await getAgencyId();
+    const count = await db.lease.count({ where: { tenantId: id, agencyId } });
     if (count > 0) {
       return NextResponse.json({ error: "Ce locataire a des baux enregistrés." }, { status: 409 });
     }
-    await db.tenant.delete({ where: { id } });
+    const t = await db.tenant.findFirst({ where: { id, agencyId }, select: { name: true } });
+    const res = await db.tenant.deleteMany({ where: { id, agencyId } });
+    if (res.count === 0) return NextResponse.json({ error: "Locataire introuvable" }, { status: 404 });
+    await writeAudit(db, {
+      action: "DELETE",
+      entity: "Tenant",
+      entityId: id,
+      label: t?.name ?? null,
+    });
     return NextResponse.json({ ok: true });
   } catch (e) {
     console.error(e);

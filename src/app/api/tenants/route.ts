@@ -1,15 +1,38 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { getAgencyId } from "@/lib/agency";
+import { getAgencyId, getScope } from "@/lib/agency";
+import { getSessionUser, isStaff } from "@/lib/auth";
+import { writeAudit } from "@/lib/audit";
 import { daysBetween } from "@/lib/format";
+
+async function requireStaff(): Promise<NextResponse | null> {
+  const user = await getSessionUser();
+  if (!user) return NextResponse.json({ error: "Session requise" }, { status: 401 });
+  if (!isStaff(user.role)) {
+    return NextResponse.json({ error: "Action réservée au personnel" }, { status: 403 });
+  }
+  return null;
+}
 
 export async function GET() {
   try {
-    const agencyId = await getAgencyId();
+    const { agencyId, ownerId } = await getScope();
+    // Cloisonnement propriétaire : locataires liés aux baux de ses biens uniquement
+    const of = ownerId
+      ? { property: { OR: [{ ownerId }, { parent: { ownerId } }] } }
+      : {};
     const [tenants, leases, dues] = await Promise.all([
-      db.tenant.findMany({ where: { agencyId }, orderBy: { name: "asc" } }),
-      db.lease.findMany({ where: { agencyId } }),
-      db.due.findMany({ where: { agencyId } }),
+      db.tenant.findMany({
+        where: {
+          agencyId,
+          ...(ownerId
+            ? { leases: { some: { property: { OR: [{ ownerId }, { parent: { ownerId } }] } } } }
+            : {}),
+        },
+        orderBy: { name: "asc" },
+      }),
+      db.lease.findMany({ where: { agencyId, ...of } }),
+      db.due.findMany({ where: { agencyId, ...of } }),
     ]);
     const now = new Date();
     const items = tenants.map((t) => {
@@ -38,6 +61,9 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
+    const guard = await requireStaff();
+    if (guard) return guard;
+
     const agencyId = await getAgencyId();
     const body = await req.json();
     if (!body.name) return NextResponse.json({ error: "Le nom est requis" }, { status: 400 });
@@ -49,6 +75,12 @@ export async function POST(req: NextRequest) {
         employer: body.employer || null, guarantor: body.guarantor || null,
         address: body.address || null, notes: body.notes || null,
       },
+    });
+    await writeAudit(db, {
+      action: "CREATE",
+      entity: "Tenant",
+      entityId: tenant.id,
+      label: String(body.name),
     });
     return NextResponse.json({ id: tenant.id }, { status: 201 });
   } catch (e) {

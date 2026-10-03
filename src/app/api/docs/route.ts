@@ -1,15 +1,26 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { getAgencyId } from "@/lib/agency";
+import { getAgencyId, getScope } from "@/lib/agency";
+import { getSessionUser, isStaff } from "@/lib/auth";
+import { writeAudit } from "@/lib/audit";
 
 const MAX_INLINE = 1_200_000; // ~1,2 Mo stocké inline (démo)
 
+async function requireStaff(): Promise<NextResponse | null> {
+  const user = await getSessionUser();
+  if (!user) return NextResponse.json({ error: "Session requise" }, { status: 401 });
+  if (!isStaff(user.role)) {
+    return NextResponse.json({ error: "Action réservée au personnel" }, { status: 403 });
+  }
+  return null;
+}
+
 export async function GET(req: NextRequest) {
   try {
-    const agencyId = await getAgencyId();
+    const { agencyId, ownerId } = await getScope();
     const propertyId = req.nextUrl.searchParams.get("propertyId");
     const docs = await db.doc.findMany({
-      where: { agencyId, ...(propertyId ? { propertyId } : {}) },
+      where: { agencyId, ...(ownerId ? { property: { OR: [{ ownerId }, { parent: { ownerId } }] } } : {}), ...(propertyId ? { propertyId } : {}) },
       orderBy: { createdAt: "desc" },
       include: { property: { select: { name: true } } },
     });
@@ -29,6 +40,9 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    const guard = await requireStaff();
+    if (guard) return guard;
+
     const agencyId = await getAgencyId();
     const body = await req.json();
     if (!body.name) return NextResponse.json({ error: "Le nom est requis" }, { status: 400 });
@@ -51,6 +65,13 @@ export async function POST(req: NextRequest) {
         tags: body.tags || null,
         comment: body.comment || null,
       },
+    });
+    await writeAudit(db, {
+      action: "CREATE",
+      entity: "Doc",
+      entityId: doc.id,
+      label: String(body.name),
+      details: { propertyId: body.propertyId ?? null, category: body.category ?? "OTHER" },
     });
     return NextResponse.json({ id: doc.id, fileStored: !!dataUrl }, { status: 201 });
   } catch (e) {

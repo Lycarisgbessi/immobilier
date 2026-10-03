@@ -14,7 +14,7 @@ import {
   LEASE_STATUS, LEASE_STATUS_TONE, DUE_STATUS, DUE_STATUS_TONE, PAYMENT_METHODS, PROPERTY_TYPES, label,
 } from "@/lib/constants";
 import {
-  KpiCard, PageHeader, SectionCard, Money, StatusBadge, Field, inputCls,
+  KpiCard, PageHeader, SectionCard, Money, StatusBadge, Field, inputCls, useCanWrite,
 } from "@/components/app/ui/bits";
 import { DataTable, type Column } from "@/components/app/ui/data-table";
 import {
@@ -23,9 +23,12 @@ import {
 import { Button } from "@/components/ui/button";
 import {
   FileSignature, Plus, CalendarClock, ShieldCheck, Ban, RefreshCw, Building2, Receipt, Users,
+  Printer, BellRing, Download,
 } from "lucide-react";
+import { toCsv, downloadCsv } from "@/lib/csv";
 import { cn } from "@/lib/utils";
 import { PaymentDialog } from "./rents";
+import { LeasePrintDialog, ReminderPrintDialog, type LeasePrintData } from "./doc-templates";
 
 /* Libellés de périodicité (bail) — absent des constantes partagées */
 const FREQUENCIES: Record<string, string> = {
@@ -40,7 +43,11 @@ const RENEWALS: Record<string, string> = {
 };
 
 interface LeaseDetailData {
-  lease: LeaseItem & { tenantPhone?: string | null };
+  lease: LeaseItem & {
+    tenantPhone?: string | null;
+    /** Renvoyé par GET /api/leases/:id — date de restitution de la caution */
+    depositReturnedAt?: string | null;
+  };
   dues: DueItem[];
   payments: (PaymentItem | { method?: string })[];
 }
@@ -90,8 +97,10 @@ async function fetchLeaseDetail(id: string): Promise<LeaseDetailData> {
 /* ——— Écran principal ——— */
 
 export function LeasesView() {
+  const canWrite = useCanWrite();
   const createKind = useApp((s) => s.createKind);
   const openCreate = useApp((s) => s.openCreate);
+  const leaseIdFromNav = useApp((s) => s.leaseId);
 
   const [statusFilter, setStatusFilter] = React.useState("");
   const [detailId, setDetailId] = React.useState<string | null>(null);
@@ -114,6 +123,14 @@ export function LeasesView() {
     }
   }, [createKind, openCreate]);
 
+  // Navigation depuis la palette de commandes : ouvrir la fiche du bail cibé
+  React.useEffect(() => {
+    if (leaseIdFromNav) {
+      setDetailId(leaseIdFromNav);
+      useApp.setState({ leaseId: null });
+    }
+  }, [leaseIdFromNav]);
+
   const leases = data?.leases ?? [];
   const dues = duesData?.dues ?? [];
 
@@ -129,6 +146,37 @@ export function LeasesView() {
     () => (statusFilter ? leases.filter((l) => l.status === statusFilter) : leases),
     [leases, statusFilter]
   );
+
+  /* Export CSV des baux affichés (filtre statut appliqué) — ba-AAAAAMJJ.csv */
+  function exportCsv() {
+    if (filtered.length === 0) {
+      toast.info("Aucun bail à exporter.");
+      return;
+    }
+    const csv = toCsv(
+      [
+        "Nom du bien", "Locataire", "Début", "Fin", "Renouvellement", "Loyer", "Charges",
+        "Périodicité", "Jour d'échéance", "Dépôt de garantie", "Statut",
+      ],
+      filtered.map((l) => [
+        l.propertyName,
+        l.tenantName,
+        toInputDate(l.startDate),
+        toInputDate(l.endDate),
+        label(RENEWALS, l.renewal),
+        l.rentAmount,
+        l.chargesAmount,
+        label(FREQUENCIES, l.frequency),
+        l.dueDay,
+        l.deposit,
+        label(LEASE_STATUS, l.status),
+      ])
+    );
+    const d = new Date();
+    const p = (n: number) => String(n).padStart(2, "0");
+    downloadCsv(`baux-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}.csv`, csv);
+    toast.success("Export CSV téléchargé");
+  }
 
   const columns: Column<LeaseItem>[] = [
     {
@@ -210,9 +258,16 @@ export function LeasesView() {
         title="Baux"
         subtitle={`${leases.length} bail${leases.length > 1 ? "x" : ""} — locations, échéanciers et renouvellements`}
         actions={
-          <Button onClick={() => setCreateOpen(true)}>
-            <Plus className="size-4" /> Nouveau bail
-          </Button>
+          <>
+            <Button variant="outline" onClick={exportCsv}>
+              <Download className="size-4" /> Exporter CSV
+            </Button>
+            {canWrite && (
+              <Button onClick={() => setCreateOpen(true)}>
+                <Plus className="size-4" /> Nouveau bail
+              </Button>
+            )}
+          </>
         }
       />
 
@@ -289,9 +344,11 @@ export function LeasesView() {
           emptyTitle={statusFilter ? "Aucun bail avec ce statut" : "Aucun bail"}
           emptyHint="Créez un bail : le bien, le locataire et le loyer suffisent — l'échéancier est généré automatiquement."
           emptyAction={
-            <Button onClick={() => setCreateOpen(true)}>
-              <Plus className="size-4" /> Nouveau bail
-            </Button>
+            canWrite ? (
+              <Button onClick={() => setCreateOpen(true)}>
+                <Plus className="size-4" /> Nouveau bail
+              </Button>
+            ) : undefined
           }
         />
       </SectionCard>
@@ -311,9 +368,13 @@ function LeaseDetailDialog({
   leaseId: string | null;
   onClose: () => void;
 }) {
+  const canWrite = useCanWrite();
   const qc = useQueryClient();
   const [busy, setBusy] = React.useState(false);
+  const [depositBusy, setDepositBusy] = React.useState(false);
   const [payDue, setPayDue] = React.useState<DueItem | null>(null);
+  const [printOpen, setPrintOpen] = React.useState(false);
+  const [reminderOpen, setReminderOpen] = React.useState(false);
 
   const open = !!leaseId;
   const { data, isLoading } = useQuery({
@@ -324,6 +385,37 @@ function LeaseDetailDialog({
 
   const l = data?.lease;
   const activeLease = l?.status === "ACTIVE" || l?.status === "TO_RENEW";
+
+  // Données complémentaires du document imprimable (chargées à l'ouverture seulement)
+  const { data: propData } = useQuery({
+    queryKey: ["property", l?.propertyId],
+    queryFn: () =>
+      apiGet<{ property: { owner?: { name: string } | null } }>(`/api/properties/${l!.propertyId}`),
+    enabled: open && printOpen && !!l?.propertyId,
+  });
+  const { data: tenantData } = useQuery({
+    queryKey: ["tenant", l?.tenantId],
+    queryFn: () => apiGet<{ tenant: { idNumber?: string | null } }>(`/api/tenants/${l!.tenantId}`),
+    enabled: open && printOpen && !!l?.tenantId,
+  });
+
+  // Échéances impayées du bail (reste dû > 0) — lettre de relance
+  const unpaidDues = React.useMemo(
+    () =>
+      (data?.dues ?? [])
+        .filter((d) => d.amount - d.paidAmount > 0)
+        .sort((a, b) => a.dueDate.localeCompare(b.dueDate)),
+    [data]
+  );
+
+  const leasePrintData: LeasePrintData | null =
+    l != null
+      ? {
+          lease: l,
+          ownerName: propData?.property?.owner?.name ?? null,
+          tenantIdNumber: tenantData?.tenant?.idNumber ?? null,
+        }
+      : null;
 
   async function patchStatus(status: "TO_RENEW" | "TERMINATED") {
     if (!l) return;
@@ -350,6 +442,29 @@ function LeaseDetailDialog({
       toast.error(e instanceof Error ? e.message : "Erreur de mise à jour");
     } finally {
       setBusy(false);
+    }
+  }
+
+  /** Restitution de caution : sortie de trésorerie enregistrée côté serveur */
+  async function returnDeposit() {
+    if (!l) return;
+    const ok = window.confirm(
+      `Restituer la caution de « ${l.tenantName} » ?\n\nUne sortie de trésorerie de ${fmtMoney(l.deposit)} sera enregistrée.`
+    );
+    if (!ok) return;
+    setDepositBusy(true);
+    try {
+      await apiPatch(`/api/leases/${l.id}`, { action: "return_deposit" });
+      toast.success("Caution restituée — sortie de trésorerie enregistrée");
+      await qc.invalidateQueries({ queryKey: ["lease", l.id] });
+      await qc.invalidateQueries({ queryKey: ["leases"] });
+      await qc.invalidateQueries({ queryKey: ["accounts"] });
+      await qc.invalidateQueries({ queryKey: ["tx"] });
+      await qc.invalidateQueries({ queryKey: ["dashboard"] });
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Erreur de restitution de la caution");
+    } finally {
+      setDepositBusy(false);
     }
   }
 
@@ -388,7 +503,6 @@ function LeaseDetailDialog({
                 value={l.chargesAmount > 0 ? <Money value={l.chargesAmount} /> : "—"}
               />
               <InfoCell label="Charges incluses" value={l.chargesIncluded ? "Oui" : "Non"} />
-              <InfoCell label="Dépôt de garantie" value={l.deposit > 0 ? <Money value={l.deposit} /> : "—"} />
               <InfoCell label="Avance" value={l.advance > 0 ? <Money value={l.advance} /> : "—"} />
               <InfoCell label="Renouvellement" value={label(RENEWALS, l.renewal)} />
               {l.clauses && (
@@ -398,6 +512,41 @@ function LeaseDetailDialog({
                 </div>
               )}
             </div>
+
+            {/* Dépôt de garantie */}
+            {l.deposit > 0 && (
+              <section className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border bg-secondary/40 p-4">
+                <div className="flex items-center gap-3">
+                  <div className="flex size-9 shrink-0 items-center justify-center rounded-full border bg-background">
+                    <ShieldCheck className="size-4 text-muted-foreground" />
+                  </div>
+                  <div>
+                    <p className="text-[11px] uppercase tracking-[0.08em] text-muted-foreground">Dépôt de garantie</p>
+                    <p className="mt-0.5 text-[14px] font-medium">
+                      <Money value={l.deposit} />
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-3">
+                  {l.depositReturnedAt ? (
+                    <StatusBadge label={`Restituée le ${fmtDate(l.depositReturnedAt)}`} tone="success" />
+                  ) : (
+                    <StatusBadge label="Détenue" tone="accent" />
+                  )}
+                  {!l.depositReturnedAt && activeLease && canWrite && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-8 text-[12.5px]"
+                      onClick={returnDeposit}
+                      disabled={depositBusy}
+                    >
+                      Restituer la caution
+                    </Button>
+                  )}
+                </div>
+              </section>
+            )}
 
             {/* Échéancier */}
             <section className="rounded-[10px] border">
@@ -506,16 +655,32 @@ function LeaseDetailDialog({
         )}
 
         <DialogFooter className="sm:justify-between">
-          <Button
-            variant="outline"
-            onClick={() => patchStatus("TERMINATED")}
-            disabled={!l || busy || !activeLease}
-            className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-          >
-            <Ban className="size-4" /> Résilier
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" onClick={() => setPrintOpen(true)} disabled={!l}>
+              <Printer className="size-4" /> Imprimer le bail
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => setReminderOpen(true)}
+              disabled={!l || unpaidDues.length === 0}
+              title={unpaidDues.length === 0 ? "Aucune échéance impayée sur ce bail" : undefined}
+            >
+              <BellRing className="size-4" /> Relance
+            </Button>
+            {canWrite && (
+              <Button
+                variant="outline"
+                onClick={() => patchStatus("TERMINATED")}
+                disabled={!l || busy || !activeLease}
+                className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+              >
+                <Ban className="size-4" /> Résilier
+              </Button>
+            )}
+          </div>
           <div className="flex items-center gap-2">
             <Button variant="ghost" onClick={onClose}>Fermer</Button>
+            {canWrite && (
             <Button
               variant="outline"
               onClick={() => patchStatus("TO_RENEW")}
@@ -523,6 +688,7 @@ function LeaseDetailDialog({
             >
               <RefreshCw className="size-4" /> Marquer à renouveler
             </Button>
+            )}
           </div>
         </DialogFooter>
 
@@ -530,6 +696,14 @@ function LeaseDetailDialog({
           open={!!payDue}
           due={payDue}
           onClose={() => setPayDue(null)}
+        />
+        <LeasePrintDialog open={printOpen} data={leasePrintData} onClose={() => setPrintOpen(false)} />
+        <ReminderPrintDialog
+          open={reminderOpen}
+          onClose={() => setReminderOpen(false)}
+          tenantName={l?.tenantName ?? ""}
+          propertyName={l?.propertyName}
+          dues={unpaidDues}
         />
       </DialogContent>
     </Dialog>

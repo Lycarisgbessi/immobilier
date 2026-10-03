@@ -1,13 +1,42 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { getAgencyId } from "@/lib/agency";
+import { getAgencyId, getScope } from "@/lib/agency";
+import { getSessionUser, isAdmin, isStaff } from "@/lib/auth";
+import { writeAudit } from "@/lib/audit";
 import { computeAllMetrics, toPublicMetrics } from "@/lib/calc";
+import type { Prisma } from "@prisma/client";
+
+async function requireStaff(): Promise<NextResponse | null> {
+  const user = await getSessionUser();
+  if (!user) return NextResponse.json({ error: "Session requise" }, { status: 401 });
+  if (!isStaff(user.role)) {
+    return NextResponse.json({ error: "Action réservée au personnel" }, { status: 403 });
+  }
+  return null;
+}
+
+async function requireAdmin(): Promise<NextResponse | null> {
+  const user = await getSessionUser();
+  if (!user) return NextResponse.json({ error: "Session requise" }, { status: 401 });
+  if (!isAdmin(user.role)) {
+    return NextResponse.json({ error: "Action réservée aux administrateurs" }, { status: 403 });
+  }
+  return null;
+}
 
 export async function GET() {
   try {
-    const agencyId = await getAgencyId();
+    // Cloisonnement : un OWNER ne voit que les biens de son périmètre
+    const { agencyId, ownerId } = await getScope();
     const [properties, owners, bundle] = await Promise.all([
-      db.property.findMany({ where: { agencyId }, orderBy: { createdAt: "asc" } }),
+      db.property.findMany({
+        where: {
+          agencyId,
+          // Biens possédés + unités rattachées à un bien possédé
+          ...(ownerId ? { OR: [{ ownerId }, { parent: { ownerId } }] } : {}),
+        },
+        orderBy: { createdAt: "asc" },
+      }),
       db.owner.findMany({ where: { agencyId } }),
       computeAllMetrics(agencyId),
     ]);
@@ -60,6 +89,9 @@ interface BulkSpec {
 
 export async function POST(req: NextRequest) {
   try {
+    const guard = await requireStaff();
+    if (guard) return guard;
+
     const agencyId = await getAgencyId();
     const body = await req.json();
 
@@ -74,7 +106,7 @@ export async function POST(req: NextRequest) {
       });
       if (!parent) return NextResponse.json({ error: "Bien parent introuvable" }, { status: 404 });
 
-      const created = [];
+      const created: Prisma.PropertyCreateManyInput[] = [];
       for (let level = 1; level <= levels; level++) {
         for (let i = 0; i < perLevel; i++) {
           const letter = String.fromCharCode(65 + i);
@@ -82,6 +114,8 @@ export async function POST(req: NextRequest) {
           created.push({
             agencyId,
             parentId: parent.id,
+            // Les unités héritent du propriétaire du bien parent (cloisonnement)
+            ownerId: parent.ownerId,
             name: `${prefix} ${suffix}`,
             reference: parent.reference ? `${parent.reference}-${suffix}` : null,
             type: bulk.type ?? "APARTMENT",
@@ -94,6 +128,12 @@ export async function POST(req: NextRequest) {
         }
       }
       const res = await db.property.createMany({ data: created });
+      await writeAudit(db, {
+        action: "CREATE",
+        entity: "Property",
+        entityId: parent.id,
+        label: `${parent.name} — ${res.count} unité(s) en masse`,
+      });
       return NextResponse.json({ created: res.count }, { status: 201 });
     }
 
@@ -112,11 +152,24 @@ export async function POST(req: NextRequest) {
       if (body[f] !== undefined && body[f] !== null && body[f] !== "") data[f] = body[f];
     }
     for (const f of ["areaSqm", "rooms", "level", "gpsLat", "gpsLng", "targetRent", "currentValue"]) {
-      if (body[f] !== undefined && body[f] !== null && body[f] !== "") data[f] = Number(body[f]);
+      if (body[f] !== undefined && body[f] !== null && body[f] !== "") {
+        const n = Number(body[f]);
+        if (!Number.isFinite(n)) {
+          return NextResponse.json({ error: `Valeur numérique invalide : ${f}` }, { status: 400 });
+        }
+        data[f] = n;
+      }
     }
     if (body.ownerId) data.ownerId = body.ownerId;
 
     const property = await db.property.create({ data: data as never });
+    await writeAudit(db, {
+      action: "CREATE",
+      entity: "Property",
+      entityId: property.id,
+      label: String(data.name ?? "Bien"),
+      details: { type: data.type },
+    });
     return NextResponse.json({ id: property.id }, { status: 201 });
   } catch (e) {
     console.error(e);

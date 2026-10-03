@@ -8,7 +8,7 @@ import { useApp, type ViewKey } from "@/lib/store";
 import type { SearchHit } from "@/app/api/search/route";
 import {
   LayoutDashboard, Building2, Users, FileSignature, Banknote, FileText, Tag,
-  Receipt, Landmark, FolderOpen, BarChart3, Sparkles, Settings, Plus, Search,
+  Receipt, Landmark, FolderOpen, BarChart3, Sparkles, Settings, Plus, Search, Wrench,
 } from "lucide-react";
 
 const NAV: { view: ViewKey; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -20,6 +20,7 @@ const NAV: { view: ViewKey; label: string; icon: React.ComponentType<{ className
   { view: "invoices", label: "Aller aux factures", icon: FileText },
   { view: "sales", label: "Aller aux ventes", icon: Tag },
   { view: "charges", label: "Aller aux charges & dépenses", icon: Receipt },
+  { view: "incidents", label: "Aller aux interventions", icon: Wrench },
   { view: "finances", label: "Aller aux finances", icon: Landmark },
   { view: "documents", label: "Aller aux documents", icon: FolderOpen },
   { view: "reports", label: "Aller aux rapports", icon: BarChart3 },
@@ -33,6 +34,9 @@ const HIT_ICON: Record<string, React.ComponentType<{ className?: string }>> = {
   invoice: FileText,
   lease: FileSignature,
   due: Banknote,
+  owner: Users,
+  doc: FolderOpen,
+  sale: Tag,
 };
 
 export function CommandPalette() {
@@ -101,10 +105,34 @@ export function CommandPalette() {
                   key={`${h.kind}-${h.id}`}
                   value={`${h.title} ${h.subtitle ?? ""}`}
                   onSelect={() => {
-                    setView(h.view as ViewKey, {
-                      propertyId: h.kind === "property" ? h.id : undefined,
-                      tenantId: h.kind === "tenant" ? h.id : undefined,
-                    });
+                    // Navigation selon le type de résultat (slots dédiés par vue)
+                    switch (h.kind) {
+                      case "property":
+                        setView("properties", { propertyId: h.id });
+                        break;
+                      case "tenant":
+                        setView("tenants", { tenantId: h.id });
+                        break;
+                      case "lease":
+                        setView("leases", { leaseId: h.id });
+                        break;
+                      case "due":
+                        setView("rents", { dueId: h.id });
+                        break;
+                      case "owner":
+                        setView("properties", { ownerId: h.id });
+                        break;
+                      case "sale":
+                        setView("sales", { saleId: h.id });
+                        break;
+                      case "doc":
+                        setView("documents");
+                        break;
+                      case "invoice":
+                      default:
+                        setView(h.view as ViewKey);
+                        break;
+                    }
                     close();
                   }}
                 >

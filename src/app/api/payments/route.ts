@@ -1,14 +1,36 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { getAgencyId } from "@/lib/agency";
+import { getAgencyId, getScope, assertUnlocked, PeriodLockedError } from "@/lib/agency";
+import { getSessionUser, isStaff } from "@/lib/auth";
+import { writeAudit } from "@/lib/audit";
+import { runTemporalSync } from "@/lib/schedule";
 import { nextInvoiceNumber, monthLabelFr } from "@/lib/invoice";
 import type { InvoiceTax, InvoiceLine } from "@/lib/types";
 
+async function requireStaff(): Promise<NextResponse | null> {
+  const user = await getSessionUser();
+  if (!user) return NextResponse.json({ error: "Session requise" }, { status: 401 });
+  if (!isStaff(user.role)) {
+    return NextResponse.json({ error: "Action réservée au personnel" }, { status: 403 });
+  }
+  return null;
+}
+
+function lockedResponse(e: unknown): NextResponse | null {
+  if (e instanceof PeriodLockedError) {
+    return NextResponse.json(
+      { error: e.message, code: "PERIOD_LOCKED", lockedUntil: e.lockedUntil.toISOString() },
+      { status: 409 }
+    );
+  }
+  return null;
+}
+
 export async function GET() {
   try {
-    const agencyId = await getAgencyId();
+    const { agencyId, ownerId } = await getScope();
     const payments = await db.payment.findMany({
-      where: { agencyId },
+      where: { agencyId, ...(ownerId ? { property: { OR: [{ ownerId }, { parent: { ownerId } }] } } : {}) },
       orderBy: { date: "desc" },
       include: {
         lease: {
@@ -24,7 +46,7 @@ export async function GET() {
         propertyName: p.property?.name ?? p.lease?.property?.name ?? null,
         tenantName: p.lease?.tenant?.name ?? null,
         amount: p.amount, currency: p.currency, method: p.method, reference: p.reference,
-        date: p.date, notes: p.notes, invoiceNumber: p.invoice?.number ?? null,
+        date: p.date.toISOString(), notes: p.notes, invoiceNumber: p.invoice?.number ?? null,
       })),
     });
   } catch (e) {
@@ -33,62 +55,120 @@ export async function GET() {
   }
 }
 
+/** Taxes applicables : quittance loyer (RECEIPT/INVOICE) → RENT+ALL ; charges → CHARGES+ALL. */
+function taxScope(invoiceType: string): string[] {
+  return invoiceType === "CHARGES" ? ["CHARGES", "ALL"] : ["RENT", "ALL"];
+}
+
 /**
- * Enregistre un paiement : solde l'échéance, émet la quittance/facture numérotée,
- * crée le mouvement financier d'entrée et met à jour le solde du compte —
- * le tout dans une transaction ACID.
+ * Enregistre un paiement — simple (une échéance) ou groupé (plusieurs échéances,
+ * imputation oldest-first) :
+ *  1. le montant est alloué aux échéances triées par dueDate ascendant
+ *     (paidAmount incrémenté, statut PARTIAL/PAID) ;
+ *  2. UNE seule quittance est émise, une ligne par échéance imputée
+ *     (« Loyer — {période} »), l'excédent devient « Avance sur loyers futurs » ;
+ *  3. Payment (dueId = première échéance), mouvement IN et solde du compte,
+ *     numérotation de quittance atomique — le tout dans une transaction ACID.
  */
 export async function POST(req: NextRequest) {
   try {
+    const guard = await requireStaff();
+    if (guard) return guard;
+
     const agencyId = await getAgencyId();
     const body = await req.json();
     const amount = Number(body.amount);
-    if (!amount || amount <= 0) {
+    if (!Number.isFinite(amount) || amount <= 0) {
       return NextResponse.json({ error: "Montant invalide" }, { status: 400 });
     }
     const method = body.method || "CASH";
     const date = body.date ? new Date(body.date) : new Date();
 
-    const result = await db.$transaction(async (tx) => {
-      let lease = null;
-      let due = null;
-      let propertyId = body.propertyId ?? null;
-      let tenantId = body.tenantId ?? null;
-      let periodLabel: string | null = null;
-      let lines: InvoiceLine[] = [];
+    // Moteur temporel : statuts à jour avant imputation
+    await runTemporalSync(agencyId);
 
-      if (body.dueId) {
-        due = await tx.due.findFirst({ where: { id: body.dueId, agencyId } });
-        if (!due) throw new Error("Échéance introuvable");
-        lease = await tx.lease.findFirst({ where: { id: due.leaseId, agencyId } });
-        propertyId = due.propertyId ?? lease?.propertyId ?? null;
-        tenantId = due.tenantId ?? lease?.tenantId ?? null;
-        periodLabel = monthLabelFr(new Date(due.dueDate));
-        const remaining = Math.max(0, due.amount - due.paidAmount);
-        const newPaid = Math.min(due.paidAmount + amount, due.amount + amount); // excédent accepté (avance)
-        const paidWithin = Math.min(amount, remaining);
-        const status =
-          due.paidAmount + paidWithin >= due.amount
-            ? "PAID"
-            : due.paidAmount + paidWithin > 0
-              ? "PARTIAL"
-              : due.dueDate < date
-                ? "LATE"
-                : "UPCOMING";
-        await tx.due.update({
-          where: { id: due.id },
-          data: { paidAmount: { increment: paidWithin }, status },
+    // Verrouillage de période : pas d'écriture datée avant lockedUntil
+    try {
+      await assertUnlocked(date);
+    } catch (e) {
+      const lr = lockedResponse(e);
+      if (lr) return lr;
+      throw e;
+    }
+
+    // Échéances visées : dueIds[] (≥1) — le chemin historique dueId unique est
+    // conservé comme cas particulier (dueIds = [dueId]).
+    const requestedIds: string[] = Array.isArray(body.dueIds) && body.dueIds.length
+      ? body.dueIds.map(String)
+      : body.dueId
+        ? [String(body.dueId)]
+        : [];
+
+    const result = await db.$transaction(async (tx) => {
+      let leaseId: string | null = null;
+      let propertyId: string | null = body.propertyId ?? null;
+      let tenantId: string | null = body.tenantId ?? null;
+      let periodLabel: string | null = null;
+      let firstDueId: string | null = null;
+      let lines: InvoiceLine[] = [];
+      const allocations: { dueId: string; amount: number; status: string }[] = [];
+
+      if (requestedIds.length) {
+        const dues = await tx.due.findMany({
+          where: { id: { in: requestedIds }, agencyId },
+          orderBy: { dueDate: "asc" },
+          include: {
+            lease: {
+              select: {
+                propertyId: true, tenantId: true,
+                property: { select: { name: true } }, tenant: { select: { name: true } },
+              },
+            },
+          },
         });
-        const monthlyRent = lease?.rentAmount ?? due.amount;
-        lines = [
-          { label: `Loyer — ${periodLabel}`, amount: Math.min(amount, due.amount) },
-        ];
-        if (amount > due.amount && lease?.chargesAmount) {
-          lines.push({ label: "Charges locatives", amount: amount - due.amount });
+        if (dues.length !== requestedIds.length) {
+          throw new Error("Échéance introuvable");
+        }
+        const first = dues[0];
+        firstDueId = first.id;
+        leaseId = first.leaseId;
+        propertyId = first.propertyId ?? first.lease?.propertyId ?? propertyId;
+        tenantId = first.tenantId ?? first.lease?.tenantId ?? tenantId;
+        periodLabel = monthLabelFr(new Date(first.dueDate));
+
+        // Imputation oldest-first
+        let remaining = amount;
+        for (const due of dues) {
+          if (remaining <= 0) break;
+          const dueRemaining = Math.max(0, due.amount - due.paidAmount);
+          if (dueRemaining <= 0) continue;
+          const part = Math.min(remaining, dueRemaining);
+          remaining -= part;
+          const newPaid = due.paidAmount + part;
+          const status = newPaid >= due.amount ? "PAID" : "PARTIAL";
+          await tx.due.update({
+            where: { id: due.id },
+            data: { paidAmount: newPaid, status },
+          });
+          allocations.push({ dueId: due.id, amount: part, status });
+          const propertyName = due.lease?.property?.name ?? null;
+          const spansProperties = new Set(dues.map((d) => d.lease?.propertyId ?? d.propertyId)).size > 1;
+          const label = `Loyer — ${monthLabelFr(new Date(due.dueDate))}${
+            spansProperties && propertyName ? ` — ${propertyName}` : ""
+          }`;
+          lines.push({ label, amount: part });
+        }
+        if (remaining > 0) {
+          lines.push({ label: "Avance sur loyers futurs", amount: remaining });
+        }
+        if (lines.length === 0) {
+          // Toutes les échéances visées étaient déjà soldées : avance
+          lines.push({ label: "Avance sur loyers futurs", amount });
         }
       } else if (body.leaseId) {
-        lease = await tx.lease.findFirst({ where: { id: body.leaseId, agencyId } });
+        const lease = await tx.lease.findFirst({ where: { id: body.leaseId, agencyId } });
         if (!lease) throw new Error("Bail introuvable");
+        leaseId = lease.id;
         propertyId = lease.propertyId;
         tenantId = lease.tenantId;
         lines = [{ label: body.label ?? "Loyer", amount }];
@@ -98,7 +178,7 @@ export async function POST(req: NextRequest) {
 
       const payment = await tx.payment.create({
         data: {
-          agencyId, leaseId: lease?.id ?? null, dueId: due?.id ?? null,
+          agencyId, leaseId, dueId: firstDueId,
           propertyId, tenantId, amount, currency: body.currency || "GNF",
           method, reference: body.reference || null, date,
           notes: body.notes || null,
@@ -108,7 +188,9 @@ export async function POST(req: NextRequest) {
       // Quittance / facture — numérotation séquentielle + taxes paramétrées
       const invoiceType = body.invoiceType || "RECEIPT";
       const number = await nextInvoiceNumber(tx, agencyId, invoiceType);
-      const activeTaxes = await tx.tax.findMany({ where: { agencyId, active: true } });
+      const activeTaxes = await tx.tax.findMany({
+        where: { agencyId, active: true, appliesTo: { in: taxScope(invoiceType) } },
+      });
       const subtotal = amount;
       const taxes: InvoiceTax[] = activeTaxes.map((t) => ({
         name: t.name, rate: t.rate, amount: Math.round((subtotal * t.rate) / 100),
@@ -117,8 +199,8 @@ export async function POST(req: NextRequest) {
 
       let clientName = body.clientName ?? null;
       let clientInfo = body.clientInfo ?? null;
-      if (lease && !clientName) {
-        const tenant = await tx.tenant.findFirst({ where: { id: lease.tenantId } });
+      if (tenantId && !clientName) {
+        const tenant = await tx.tenant.findFirst({ where: { id: tenantId } });
         clientName = tenant?.name ?? null;
         clientInfo = tenant?.phone ?? tenant?.email ?? null;
       }
@@ -130,7 +212,7 @@ export async function POST(req: NextRequest) {
 
       const invoice = await tx.invoice.create({
         data: {
-          agencyId, number, type: invoiceType, leaseId: lease?.id ?? null,
+          agencyId, number, type: invoiceType, leaseId,
           tenantId, propertyId, paymentId: payment.id, date,
           periodLabel, status: "PAID", subtotal,
           taxesJson: JSON.stringify(taxes), total, currency: body.currency || "GNF",
@@ -141,7 +223,7 @@ export async function POST(req: NextRequest) {
       });
       await tx.payment.update({ where: { id: payment.id }, data: { invoiceId: invoice.id } });
 
-      // Mouvement financier — entrée
+      // Mouvement financier — entrée (+ solde du compte si renseigné)
       const txRow = await tx.tx.create({
         data: {
           agencyId, propertyId, accountId: body.accountId || null, type: "IN",
@@ -149,15 +231,46 @@ export async function POST(req: NextRequest) {
           amount, currency: "GNF", date, refType: "RENT", refId: payment.id,
         },
       });
+      if (body.accountId) {
+        const account = await tx.account.findFirst({
+          where: { id: body.accountId, agencyId },
+        });
+        if (account) {
+          await tx.account.update({
+            where: { id: account.id },
+            data: { balance: { increment: amount } },
+          });
+        }
+      }
 
-      return { payment, invoice, txId: txRow.id, propertyName };
+      return { payment, invoice, txId: txRow.id, allocations };
+    });
+
+    await writeAudit(db, {
+      action: "PAYMENT",
+      entity: "Payment",
+      entityId: result.payment.id,
+      label: result.invoice.number,
+      details: {
+        amount,
+        method,
+        dueCount: result.allocations.length,
+        allocations: result.allocations,
+      },
     });
 
     return NextResponse.json(
-      { paymentId: result.payment.id, invoiceId: result.invoice.id, invoiceNumber: result.invoice.number },
+      {
+        paymentId: result.payment.id,
+        invoiceId: result.invoice.id,
+        invoiceNumber: result.invoice.number,
+        allocations: result.allocations,
+      },
       { status: 201 }
     );
   } catch (e) {
+    const lr = lockedResponse(e);
+    if (lr) return lr;
     console.error(e);
     return NextResponse.json(
       { error: e instanceof Error ? e.message : "Erreur d'encaissement" },

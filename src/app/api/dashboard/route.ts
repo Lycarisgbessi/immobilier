@@ -1,27 +1,46 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { getAgencyId } from "@/lib/agency";
+import { getScope } from "@/lib/agency";
+import { runTemporalSync } from "@/lib/schedule";
 import { computeAllMetrics } from "@/lib/calc";
 import { CHARGE_CATEGORIES } from "@/lib/constants";
 import type { AlertItem, DueItem, DashboardData } from "@/lib/types";
 
 const DAY = 86400000;
 
+/** Filtre un tableau en place (évite un realloc sur de gros volumes). */
+function filterInPlace<T>(arr: T[], keep: (item: T) => boolean): void {
+  let i = 0;
+  while (i < arr.length) {
+    if (!keep(arr[i])) arr.splice(i, 1);
+    else i++;
+  }
+}
+
 export async function GET(req: NextRequest) {
   try {
-    const agencyId = await getAgencyId();
+    // Cloisonnement : un OWNER ne voit que son périmètre
+    const { agencyId, ownerId } = await getScope();
+    // Moteur temporel : statuts d'échéances et échéanciers à jour
+    await runTemporalSync(agencyId);
     const months = Math.min(24, Math.max(6, Number(req.nextUrl.searchParams.get("months")) || 12));
     const now = new Date();
 
     const [properties, costs, charges, dues, txs, docs, leases, tenants] = await Promise.all([
-      db.property.findMany({ where: { agencyId } }),
+      db.property.findMany({
+        where: { agencyId, ...(ownerId ? { ownerId } : {}) },
+      }),
       db.cost.findMany({ where: { agencyId } }),
       db.charge.findMany({ where: { agencyId } }),
       db.due.findMany({
         where: { agencyId },
         include: {
           lease: {
-            select: { property: { select: { name: true } }, tenant: { select: { name: true } } },
+            select: {
+              propertyId: true,
+              property: { select: { name: true } },
+              tenant: { select: { name: true } },
+            },
           },
         },
       }),
@@ -36,6 +55,18 @@ export async function GET(req: NextRequest) {
       }),
       db.tenant.findMany({ where: { agencyId } }),
     ]);
+
+    // Périmètre propriétaire : on filtre tout ce qui est rattaché aux biens visibles
+    if (ownerId) {
+      const scopeIds = new Set(properties.map((p) => p.id));
+      const inScope = (pid: string | null | undefined) => !!pid && scopeIds.has(pid);
+      filterInPlace(dues, (d) => inScope(d.propertyId) || inScope(d.lease?.propertyId));
+      filterInPlace(charges, (c) => inScope(c.propertyId));
+      filterInPlace(docs, (d) => inScope(d.propertyId));
+      filterInPlace(leases, (l) => inScope(l.propertyId));
+      filterInPlace(txs, (t) => inScope(t.propertyId));
+    }
+
     const bundle = await computeAllMetrics(agencyId);
 
     // KPI
@@ -117,7 +148,7 @@ export async function GET(req: NextRequest) {
       id: d.id, leaseId: d.leaseId, propertyId: d.propertyId,
       propertyName: d.lease?.property?.name ?? null,
       tenantId: d.tenantId, tenantName: d.lease?.tenant?.name ?? null,
-      dueDate: d.dueDate, amount: d.amount, paidAmount: d.paidAmount, status: d.status,
+      dueDate: d.dueDate.toISOString(), amount: d.amount, paidAmount: d.paidAmount, status: d.status,
     });
     const in30 = new Date(now.getTime() + 30 * DAY);
     const upcomingDues = dues
@@ -140,14 +171,14 @@ export async function GET(req: NextRequest) {
         alerts.push({
           id: `doc-${doc.id}`, kind: "DOC_EXPIRY", severity: "danger",
           title: "Document expiré", detail: `${doc.name} — ${doc.property?.name ?? "bien"}`,
-          date: exp,
+          date: exp.toISOString(),
           link: doc.propertyId ? { view: "properties", id: doc.propertyId } : null,
         });
       } else if (exp <= in60) {
         alerts.push({
           id: `doc-${doc.id}`, kind: "DOC_EXPIRY", severity: "warning",
           title: "Document expirant bientôt", detail: `${doc.name} — ${doc.property?.name ?? "bien"}`,
-          date: exp,
+          date: exp.toISOString(),
           link: doc.propertyId ? { view: "properties", id: doc.propertyId } : null,
         });
       }
@@ -159,7 +190,7 @@ export async function GET(req: NextRequest) {
           id: `lease-${l.id}`, kind: "LEASE_END", severity: l.endDate < now ? "danger" : "warning",
           title: l.endDate < now ? "Bail arrivé à échéance" : "Fin de bail proche",
           detail: `${l.property?.name ?? "Bien"} — ${l.tenant?.name ?? "Locataire"}`,
-          date: l.endDate,
+          date: l.endDate.toISOString(),
           link: { view: "leases" },
         });
       }
@@ -172,7 +203,7 @@ export async function GET(req: NextRequest) {
       alerts.push({
         id: `charge-${c.id}`, kind: "CHARGE_TO_PAY", severity: "warning",
         title: "Charge à régler", detail: `${c.label} — ${c.property?.name ?? ""}`,
-        date: c.date,
+        date: c.date.toISOString(),
         link: { view: "charges" },
       });
     }
@@ -215,7 +246,7 @@ export async function GET(req: NextRequest) {
       kpis, series, chargesByCategory, ranking,
       upcomingDues, lateDues: lateDues.slice(0, 12),
       alerts: alerts
-        .sort((a, b) => (a.date?.getTime() ?? 0) - (b.date?.getTime() ?? 0))
+        .sort((a, b) => (a.date ? new Date(a.date).getTime() : 0) - (b.date ? new Date(b.date).getTime() : 0))
         .slice(0, 20),
       vacancy,
     } satisfies DashboardData);

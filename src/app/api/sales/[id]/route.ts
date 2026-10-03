@@ -1,12 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getAgencyId } from "@/lib/agency";
-import { computeAllMetrics } from "@/lib/calc";
 import { monthsBetween } from "@/lib/format";
 
 type Params = { params: Promise<{ id: string }> };
 
-/** Fiche de plus-value détaillée d'une vente */
+/** Fiche de plus-value détaillée d'une vente (trésorerie réelle) */
 export async function GET(_req: NextRequest, { params }: Params) {
   try {
     const { id } = await params;
@@ -17,10 +16,12 @@ export async function GET(_req: NextRequest, { params }: Params) {
     });
     if (!sale) return NextResponse.json({ error: "Vente introuvable" }, { status: 404 });
 
-    const [costs, charges, payments] = await Promise.all([
+    const [costs, charges, payments, txsOut] = await Promise.all([
       db.cost.findMany({ where: { propertyId: sale.propertyId }, orderBy: { date: "asc" } }),
       db.charge.findMany({ where: { propertyId: sale.propertyId }, orderBy: { date: "asc" } }),
       db.payment.findMany({ where: { propertyId: sale.propertyId } }),
+      // Sorties de trésorerie du bien hors coûts/charges (mouvements libres)
+      db.tx.findMany({ where: { propertyId: sale.propertyId, agencyId, type: "OUT" } }),
     ]);
 
     const gainLines: { label: string; amount: number; kind: "out" | "in" }[] = [];
@@ -29,13 +30,32 @@ export async function GET(_req: NextRequest, { params }: Params) {
       costsByCat.set(c.category, (costsByCat.get(c.category) ?? 0) + c.amount * (c.rate || 1));
     }
     for (const [cat, amount] of costsByCat) gainLines.push({ label: cat, amount, kind: "out" });
-    const chargesTotal = charges.reduce((s, c) => s + c.amount * (c.rate || 1), 0);
-    gainLines.push({ label: "Charges d'exploitation cumulées", amount: chargesTotal, kind: "out" });
+
+    // Charges payées uniquement (trésorerie réelle — les charges à payer ne
+    // sont pas encore sorties de caisse)
+    const chargesPaid = charges
+      .filter((c) => c.status === "PAID")
+      .reduce((s, c) => s + c.amount * (c.rate || 1), 0);
+    gainLines.push({ label: "Charges d'exploitation payées", amount: chargesPaid, kind: "out" });
+
+    // Autres sorties : mouvements OUT libres (refType OTHER) et mouvements COST
+    // dont le coût d'origine n'existe plus (protection anti double comptage :
+    // les coûts existants sont déjà comptés ci-dessus via les Cost)
+    const costIds = new Set(costs.map((c) => c.id));
+    let otherOut = 0;
+    for (const t of txsOut) {
+      if (t.refType === "OTHER") otherOut += t.amount;
+      else if (t.refType === "COST" && t.refId && !costIds.has(t.refId)) otherOut += t.amount;
+    }
+    if (otherOut > 0) {
+      gainLines.push({ label: "Autres sorties de trésorerie", amount: otherOut, kind: "out" });
+    }
+
     gainLines.push({ label: "Prix de vente", amount: sale.salePrice, kind: "in" });
     if (sale.fees) gainLines.push({ label: "Frais de vente", amount: sale.fees, kind: "out" });
 
     const costsTotal = [...costsByCat.values()].reduce((s, v) => s + v, 0);
-    const costOfOwnership = costsTotal + chargesTotal;
+    const costOfOwnership = costsTotal + chargesPaid + otherOut;
     const capitalGain = sale.salePrice - sale.fees - costOfOwnership;
     const rentsCollected = payments.reduce((s, p) => s + p.amount, 0);
     const firstDate = costs[0] ? new Date(costs[0].date) : new Date(sale.createdAt);
@@ -53,7 +73,8 @@ export async function GET(_req: NextRequest, { params }: Params) {
         capitalGain, capitalGainPct: costOfOwnership > 0 ? capitalGain / costOfOwnership : null,
       },
       gainLines,
-      costsTotal, chargesTotal, costOfOwnership, rentsCollected,
+      costsTotal, chargesTotal: chargesPaid, otherOut,
+      costOfOwnership, rentsCollected,
       holdingMonths, globalResult,
     });
   } catch (e) {

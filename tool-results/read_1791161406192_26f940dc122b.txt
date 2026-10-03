@@ -1,0 +1,969 @@
+     1→"use client";
+     2→
+     3→// ————— Baux : création guidée, échéanciers, statuts, encaissements —————
+     4→import * as React from "react";
+     5→import { useQuery, useQueryClient } from "@tanstack/react-query";
+     6→import { toast } from "sonner";
+     7→import { apiGet, apiPost, apiPatch } from "@/lib/client";
+     8→import { useApp } from "@/lib/store";
+     9→import type {
+    10→  LeaseItem, DueItem, PaymentItem, PropertyItem, TenantItem, InvoiceItem,
+    11→} from "@/lib/types";
+    12→import { fmtDate, fmtDateLong, fmtMoney, toInputDate, parseInputDate } from "@/lib/format";
+    13→import {
+    14→  LEASE_STATUS, LEASE_STATUS_TONE, DUE_STATUS, DUE_STATUS_TONE, PAYMENT_METHODS, PROPERTY_TYPES, label,
+    15→} from "@/lib/constants";
+    16→import {
+    17→  KpiCard, PageHeader, SectionCard, Money, StatusBadge, Field, inputCls,
+    18→} from "@/components/app/ui/bits";
+    19→import { DataTable, type Column } from "@/components/app/ui/data-table";
+    20→import {
+    21→  Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
+    22→} from "@/components/ui/dialog";
+    23→import { Button } from "@/components/ui/button";
+    24→import {
+    25→  FileSignature, Plus, CalendarClock, ShieldCheck, Ban, RefreshCw, Building2, Receipt, Users,
+    26→} from "lucide-react";
+    27→import { cn } from "@/lib/utils";
+    28→import { PaymentDialog } from "./rents";
+    29→
+    30→/* Libellés de périodicité (bail) — absent des constantes partagées */
+    31→const FREQUENCIES: Record<string, string> = {
+    32→  MONTHLY: "Mensuel",
+    33→  QUARTERLY: "Trimestriel",
+    34→  YEARLY: "Annuel",
+    35→};
+    36→
+    37→const RENEWALS: Record<string, string> = {
+    38→  TACIT: "Tacite",
+    39→  FIXED: "Ferme",
+    40→};
+    41→
+    42→interface LeaseDetailData {
+    43→  lease: LeaseItem & { tenantPhone?: string | null };
+    44→  dues: DueItem[];
+    45→  payments: (PaymentItem | { method?: string })[];
+    46→}
+    47→
+    48→/**
+    49→ * GET /api/leases/:id — avec repli : tant que la relation Prisma Payment ↔ Invoice
+    50→ * est absente du schéma (bug signalé au worklog 10-a), l'include `invoice` renvoie
+    51→ * 500. On recompose alors le détail depuis /api/leases + /api/dues + /api/invoices.
+    52→ */
+    53→async function fetchLeaseDetail(id: string): Promise<LeaseDetailData> {
+    54→  try {
+    55→    return await apiGet<LeaseDetailData>(`/api/leases/${id}`);
+    56→  } catch (e) {
+    57→    const [{ leases }, { dues }, { invoices }] = await Promise.all([
+    58→      apiGet<{ leases: LeaseItem[] }>("/api/leases"),
+    59→      apiGet<{ dues: DueItem[] }>("/api/dues"),
+    60→      apiGet<{ invoices: InvoiceItem[] }>("/api/invoices"),
+    61→    ]);
+    62→    const lease = leases.find((l) => l.id === id);
+    63→    if (!lease) throw e;
+    64→    return {
+    65→      lease,
+    66→      dues: dues
+    67→        .filter((d) => d.leaseId === id)
+    68→        .sort((a, b) => a.dueDate.localeCompare(b.dueDate)),
+    69→      payments: invoices
+    70→        .filter((i) => i.leaseId === id && i.type === "RECEIPT" && i.status === "PAID")
+    71→        .map((i) => ({
+    72→          id: i.paymentId ?? i.id,
+    73→          leaseId: id,
+    74→          dueId: null,
+    75→          propertyId: i.propertyId ?? null,
+    76→          propertyName: i.propertyName ?? null,
+    77→          tenantName: i.tenantName ?? null,
+    78→          amount: i.subtotal,
+    79→          currency: i.currency,
+    80→          method: "",
+    81→          reference: null,
+    82→          date: i.date,
+    83→          notes: null,
+    84→          invoiceNumber: i.number,
+    85→        })),
+    86→    };
+    87→  }
+    88→}
+    89→
+    90→/* ——— Écran principal ——— */
+    91→
+    92→export function LeasesView() {
+    93→  const createKind = useApp((s) => s.createKind);
+    94→  const openCreate = useApp((s) => s.openCreate);
+    95→  const leaseIdFromNav = useApp((s) => s.leaseId);
+    96→
+    97→  const [statusFilter, setStatusFilter] = React.useState("");
+    98→  const [detailId, setDetailId] = React.useState<string | null>(null);
+    99→  const [createOpen, setCreateOpen] = React.useState(false);
+   100→
+   101→  const { data, isLoading } = useQuery({
+   102→    queryKey: ["leases"],
+   103→    queryFn: () => apiGet<{ leases: LeaseItem[] }>("/api/leases"),
+   104→  });
+   105→  const { data: duesData } = useQuery({
+   106→    queryKey: ["dues"],
+   107→    queryFn: () => apiGet<{ dues: DueItem[] }>("/api/dues"),
+   108→  });
+   109→
+   110→  // Intention globale : « Nouveau » → « Un bail » (aussi déclenché depuis le module Biens)
+   111→  React.useEffect(() => {
+   112→    if (createKind === "lease") {
+   113→      setCreateOpen(true);
+   114→      openCreate(null);
+   115→    }
+   116→  }, [createKind, openCreate]);
+   117→
+   118→  // Navigation depuis la palette de commandes : ouvrir la fiche du bail cibé
+   119→  React.useEffect(() => {
+   120→    if (leaseIdFromNav) {
+   121→      setDetailId(leaseIdFromNav);
+   122→      useApp.setState({ leaseId: null });
+   123→    }
+   124→  }, [leaseIdFromNav]);
+   125→
+   126→  const leases = data?.leases ?? [];
+   127→  const dues = duesData?.dues ?? [];
+   128→
+   129→  /* KPI */
+   130→  const active = leases.filter((l) => l.status === "ACTIVE");
+   131→  const monthlyActive = active.filter((l) => l.frequency === "MONTHLY");
+   132→  const monthlyTotal = monthlyActive.reduce((s, l) => s + l.rentAmount, 0);
+   133→  const deposits = active.reduce((s, l) => s + l.deposit, 0);
+   134→  const lateRows = dues.filter((d) => d.status === "LATE" || d.status === "PARTIAL");
+   135→  const lateAmount = lateRows.reduce((s, d) => s + (d.amount - d.paidAmount), 0);
+   136→
+   137→  const filtered = React.useMemo(
+   138→    () => (statusFilter ? leases.filter((l) => l.status === statusFilter) : leases),
+   139→    [leases, statusFilter]
+   140→  );
+   141→
+   142→  const columns: Column<LeaseItem>[] = [
+   143→    {
+   144→      key: "tenantName",
+   145→      label: "Locataire",
+   146→      sortValue: (l) => l.tenantName,
+   147→      render: (l) => <span className="font-medium">{l.tenantName}</span>,
+   148→    },
+   149→    {
+   150→      key: "propertyName",
+   151→      label: "Bien / Unité",
+   152→      sortValue: (l) => l.propertyName,
+   153→      render: (l) => (
+   154→        <span className="flex items-center gap-2">
+   155→          <Building2 className="size-3.5 shrink-0 text-muted-foreground" />
+   156→          {l.propertyName}
+   157→        </span>
+   158→      ),
+   159→    },
+   160→    {
+   161→      key: "rentAmount",
+   162→      label: "Loyer",
+   163→      align: "right",
+   164→      sortValue: (l) => l.rentAmount,
+   165→      render: (l) => <Money value={l.rentAmount} />,
+   166→    },
+   167→    {
+   168→      key: "frequency",
+   169→      label: "Périodicité",
+   170→      hideBelow: "md",
+   171→      sortValue: (l) => l.frequency,
+   172→      render: (l) => label(FREQUENCIES, l.frequency),
+   173→    },
+   174→    {
+   175→      key: "period",
+   176→      label: "Période",
+   177→      hideBelow: "lg",
+   178→      sortValue: (l) => l.startDate,
+   179→      render: (l) => (
+   180→        <span className="tnum text-[12.5px] text-muted-foreground">
+   181→          {fmtDate(l.startDate)} → {fmtDate(l.endDate)}
+   182→        </span>
+   183→      ),
+   184→    },
+   185→    {
+   186→      key: "dueDay",
+   187→      label: "Échéance le",
+   188→      align: "center",
+   189→      hideBelow: "md",
+   190→      sortValue: (l) => l.dueDay,
+   191→      render: (l) => <span className="tnum text-[12.5px]">le {l.dueDay}</span>,
+   192→    },
+   193→    {
+   194→      key: "status",
+   195→      label: "Statut",
+   196→      align: "center",
+   197→      sortValue: (l) => l.status,
+   198→      render: (l) => (
+   199→        <StatusBadge label={label(LEASE_STATUS, l.status)} tone={LEASE_STATUS_TONE[l.status] ?? "neutral"} />
+   200→      ),
+   201→    },
+   202→    {
+   203→      key: "lateCount",
+   204→      label: "Retards",
+   205→      align: "right",
+   206→      sortValue: (l) => l.lateCount ?? 0,
+   207→      render: (l) =>
+   208→        (l.lateCount ?? 0) > 0 ? (
+   209→          <span className="tnum font-medium text-destructive">{l.lateCount}</span>
+   210→        ) : (
+   211→          <span className="tnum text-muted-foreground">0</span>
+   212→        ),
+   213→    },
+   214→  ];
+   215→
+   216→  return (
+   217→    <div className="space-y-5">
+   218→      <PageHeader
+   219→        title="Baux"
+   220→        subtitle={`${leases.length} bail${leases.length > 1 ? "x" : ""} — locations, échéanciers et renouvellements`}
+   221→        actions={
+   222→          <Button onClick={() => setCreateOpen(true)}>
+   223→            <Plus className="size-4" /> Nouveau bail
+   224→          </Button>
+   225→        }
+   226→      />
+   227→
+   228→      {/* KPI */}
+   229→      {isLoading ? (
+   230→        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+   231→          {Array.from({ length: 4 }).map((_, i) => (
+   232→            <div key={i} className="lux-skeleton h-[104px] rounded-[10px] border bg-card" />
+   233→          ))}
+   234→        </div>
+   235→      ) : (
+   236→        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+   237→          <KpiCard
+   238→            label="Baux actifs"
+   239→            value={active.length}
+   240→            hint={`${leases.length} bail${leases.length > 1 ? "x" : ""} au total`}
+   241→          />
+   242→          <KpiCard
+   243→            label="Loyer mensuel total"
+   244→            value={<Money value={monthlyTotal} short />}
+   245→            hint={`${monthlyActive.length} bail${monthlyActive.length > 1 ? "x" : ""} actif${monthlyActive.length > 1 ? "s" : ""} mensuel${monthlyActive.length > 1 ? "s" : ""}`}
+   246→            tone="in"
+   247→          />
+   248→          <KpiCard
+   249→            label="Cautions détenues"
+   250→            value={<Money value={deposits} short />}
+   251→            hint="Dépôts de garantie des baux actifs"
+   252→          />
+   253→          <KpiCard
+   254→            label="Échéances en retard"
+   255→            value={<Money value={lateAmount} short />}
+   256→            hint={`${lateRows.length} échéance${lateRows.length > 1 ? "s" : ""} impayée${lateRows.length > 1 ? "s" : ""} ou partielle`}
+   257→            tone="out"
+   258→          />
+   259→        </div>
+   260→      )}
+   261→
+   262→      <SectionCard bodyClassName="p-4">
+   263→        {/* Filtres statut */}
+   264→        <div className="flex flex-wrap items-center gap-1.5 pb-3">
+   265→          {[
+   266→            { value: "", label: "Tous" },
+   267→            { value: "ACTIVE", label: "Actif" },
+   268→            { value: "TO_RENEW", label: "À renouveler" },
+   269→            { value: "TERMINATED", label: "Résilié" },
+   270→            { value: "ENDED", label: "Terminé" },
+   271→          ].map((f) => (
+   272→            <button
+   273→              key={f.value}
+   274→              onClick={() => setStatusFilter(f.value)}
+   275→              className={cn(
+   276→                "h-7 rounded-md border px-2.5 text-[12px] transition-colors",
+   277→                statusFilter === f.value
+   278→                  ? "border-primary/40 bg-primary/10 text-primary"
+   279→                  : "text-muted-foreground hover:bg-secondary"
+   280→              )}
+   281→            >
+   282→              {f.label}
+   283→            </button>
+   284→          ))}
+   285→        </div>
+   286→
+   287→        <DataTable
+   288→          rows={filtered}
+   289→          getId={(l) => l.id}
+   290→          loading={isLoading}
+   291→          onRowClick={(l) => setDetailId(l.id)}
+   292→          searchable
+   293→          searchPlaceholder="Rechercher un locataire, un bien…"
+   294→          columns={columns}
+   295→          initialSort={{ key: "startDate", dir: "desc" }}
+   296→          pageSize={10}
+   297→          emptyIcon={FileSignature}
+   298→          emptyTitle={statusFilter ? "Aucun bail avec ce statut" : "Aucun bail"}
+   299→          emptyHint="Créez un bail : le bien, le locataire et le loyer suffisent — l'échéancier est généré automatiquement."
+   300→          emptyAction={
+   301→            <Button onClick={() => setCreateOpen(true)}>
+   302→              <Plus className="size-4" /> Nouveau bail
+   303→            </Button>
+   304→          }
+   305→        />
+   306→      </SectionCard>
+   307→
+   308→      <LeaseDetailDialog leaseId={detailId} onClose={() => setDetailId(null)} />
+   309→      <LeaseCreateDialog open={createOpen} onClose={() => setCreateOpen(false)} />
+   310→    </div>
+   311→  );
+   312→}
+   313→
+   314→/* ——— Dialog de détail de bail ——— */
+   315→
+   316→function LeaseDetailDialog({
+   317→  leaseId,
+   318→  onClose,
+   319→}: {
+   320→  leaseId: string | null;
+   321→  onClose: () => void;
+   322→}) {
+   323→  const qc = useQueryClient();
+   324→  const [busy, setBusy] = React.useState(false);
+   325→  const [payDue, setPayDue] = React.useState<DueItem | null>(null);
+   326→
+   327→  const open = !!leaseId;
+   328→  const { data, isLoading } = useQuery({
+   329→    queryKey: ["lease", leaseId],
+   330→    queryFn: () => fetchLeaseDetail(leaseId!),
+   331→    enabled: open,
+   332→  });
+   333→
+   334→  const l = data?.lease;
+   335→  const activeLease = l?.status === "ACTIVE" || l?.status === "TO_RENEW";
+   336→
+   337→  async function patchStatus(status: "TO_RENEW" | "TERMINATED") {
+   338→    if (!l) return;
+   339→    if (status === "TERMINATED") {
+   340→      const ok = window.confirm(
+   341→        `Résilier le bail de « ${l.tenantName} » ?\n\nL'unité sera libérée et les échéances à venir non payées seront supprimées. Cette action est définitive.`
+   342→      );
+   343→      if (!ok) return;
+   344→    }
+   345→    setBusy(true);
+   346→    try {
+   347→      await apiPatch(`/api/leases/${l.id}`, { status });
+   348→      toast.success(
+   349→        status === "TO_RENEW"
+   350→          ? "Bail marqué à renouveler"
+   351→          : "Bail résilié — unité libérée, échéances à venir supprimées"
+   352→      );
+   353→      await qc.invalidateQueries({ queryKey: ["leases"] });
+   354→      await qc.invalidateQueries({ queryKey: ["lease", l.id] });
+   355→      await qc.invalidateQueries({ queryKey: ["dues"] });
+   356→      await qc.invalidateQueries({ queryKey: ["properties"] });
+   357→      await qc.invalidateQueries({ queryKey: ["dashboard"] });
+   358→    } catch (e) {
+   359→      toast.error(e instanceof Error ? e.message : "Erreur de mise à jour");
+   360→    } finally {
+   361→      setBusy(false);
+   362→    }
+   363→  }
+   364→
+   365→  return (
+   366→    <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
+   367→      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-3xl">
+   368→        <DialogHeader>
+   369→          <DialogTitle className="font-display text-[24px] font-medium">
+   370→            {l?.tenantName ?? "Bail"}
+   371→          </DialogTitle>
+   372→          <DialogDescription className="flex flex-wrap items-center gap-2">
+   373→            <StatusBadge label={label(LEASE_STATUS, l?.status)} tone={LEASE_STATUS_TONE[l?.status ?? ""] ?? "neutral"} />
+   374→            <span>{l?.propertyName}</span>
+   375→            {l?.tenantPhone && <span className="tnum text-[12.5px] text-muted-foreground">{l.tenantPhone}</span>}
+   376→          </DialogDescription>
+   377→        </DialogHeader>
+   378→
+   379→        {isLoading || !l || !data ? (
+   380→          <div className="space-y-2.5">
+   381→            {Array.from({ length: 5 }).map((_, i) => (
+   382→              <div key={i} className="lux-skeleton h-10 rounded-md bg-secondary" style={{ opacity: 1 - i * 0.12 }} />
+   383→            ))}
+   384→          </div>
+   385→        ) : (
+   386→          <div className="space-y-5">
+   387→            {/* Conditions */}
+   388→            <div className="grid grid-cols-2 gap-x-4 gap-y-2.5 rounded-[10px] border bg-secondary/40 p-4 text-[13px] sm:grid-cols-3">
+   389→              <InfoCell label="Période" value={`${fmtDateLong(l.startDate)} → ${fmtDateLong(l.endDate)}`} className="sm:col-span-2" />
+   390→              <InfoCell label="Périodicité" value={`${label(FREQUENCIES, l.frequency)} — échéance le ${l.dueDay}`} />
+   391→              <InfoCell
+   392→                label="Loyer"
+   393→                value={<Money value={l.rentAmount} />}
+   394→              />
+   395→              <InfoCell
+   396→                label="Charges locatives"
+   397→                value={l.chargesAmount > 0 ? <Money value={l.chargesAmount} /> : "—"}
+   398→              />
+   399→              <InfoCell label="Charges incluses" value={l.chargesIncluded ? "Oui" : "Non"} />
+   400→              <InfoCell label="Dépôt de garantie" value={l.deposit > 0 ? <Money value={l.deposit} /> : "—"} />
+   401→              <InfoCell label="Avance" value={l.advance > 0 ? <Money value={l.advance} /> : "—"} />
+   402→              <InfoCell label="Renouvellement" value={label(RENEWALS, l.renewal)} />
+   403→              {l.clauses && (
+   404→                <div className="sm:col-span-2 sm:col-start-1">
+   405→                  <p className="text-[11px] uppercase tracking-[0.08em] text-muted-foreground">Clauses particulières</p>
+   406→                  <p className="mt-1 whitespace-pre-line text-[13px] text-muted-foreground">{l.clauses}</p>
+   407→                </div>
+   408→              )}
+   409→            </div>
+   410→
+   411→            {/* Échéancier */}
+   412→            <section className="rounded-[10px] border">
+   413→              <header className="flex items-center gap-2 border-b px-4 py-2.5">
+   414→                <CalendarClock className="size-3.5 text-muted-foreground" />
+   415→                <h3 className="text-[13px] font-medium">
+   416→                  Échéancier{" "}
+   417→                  <span className="text-muted-foreground">
+   418→                    ({data.dues.length} échéance{data.dues.length > 1 ? "s" : ""} ·{" "}
+   419→                    {data.dues.filter((d) => d.status === "PAID").length} payée
+   420→                    {data.dues.filter((d) => d.status === "PAID").length > 1 ? "s" : ""})
+   421→                  </span>
+   422→                </h3>
+   423→              </header>
+   424→              <div className="max-h-72 overflow-y-auto p-2">
+   425→                {data.dues.length === 0 ? (
+   426→                  <p className="px-2 py-3 text-[13px] text-muted-foreground">Aucune échéance générée.</p>
+   427→                ) : (
+   428→                  <table className="w-full border-collapse text-[12.5px]">
+   429→                    <thead className="sticky top-0 z-10">
+   430→                      <tr className="border-b bg-secondary/70 backdrop-blur">
+   431→                        <th className="px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-[0.07em] text-muted-foreground">Échéance</th>
+   432→                        <th className="px-3 py-2 text-right text-[11px] font-semibold uppercase tracking-[0.07em] text-muted-foreground">Montant</th>
+   433→                        <th className="hidden px-3 py-2 text-right text-[11px] font-semibold uppercase tracking-[0.07em] text-muted-foreground sm:table-cell">Encaissé</th>
+   434→                        <th className="px-3 py-2 text-right text-[11px] font-semibold uppercase tracking-[0.07em] text-muted-foreground">Reste</th>
+   435→                        <th className="px-3 py-2 text-center text-[11px] font-semibold uppercase tracking-[0.07em] text-muted-foreground">Statut</th>
+   436→                        <th className="px-3 py-2" aria-label="Actions" />
+   437→                      </tr>
+   438→                    </thead>
+   439→                    <tbody>
+   440→                      {data.dues.map((d) => {
+   441→                        const reste = d.amount - d.paidAmount;
+   442→                        return (
+   443→                          <tr key={d.id} className="border-b last:border-0 hover:bg-secondary/40">
+   444→                            <td className="tnum px-3 py-2">{fmtDate(d.dueDate)}</td>
+   445→                            <td className="px-3 py-2 text-right"><Money value={d.amount} /></td>
+   446→                            <td className="hidden px-3 py-2 text-right sm:table-cell">
+   447→                              <Money value={d.paidAmount} className="text-muted-foreground" />
+   448→                            </td>
+   449→                            <td className="px-3 py-2 text-right">
+   450→                              {reste > 0 ? (
+   451→                                <Money value={reste} className="font-medium text-destructive" />
+   452→                              ) : (
+   453→                                <span className="text-muted-foreground">—</span>
+   454→                              )}
+   455→                            </td>
+   456→                            <td className="px-3 py-2 text-center">
+   457→                              <StatusBadge label={label(DUE_STATUS, d.status)} tone={DUE_STATUS_TONE[d.status] ?? "neutral"} />
+   458→                            </td>
+   459→                            <td className="px-3 py-1.5 text-right">
+   460→                              {reste > 0 && (
+   461→                                <Button
+   462→                                  variant="outline"
+   463→                                  size="sm"
+   464→                                  className="h-7 text-[12px]"
+   465→                                  onClick={() => setPayDue(d)}
+   466→                                  aria-label={`Encaisser l'échéance du ${fmtDate(d.dueDate)}`}
+   467→                                >
+   468→                                  Encaisser
+   469→                                </Button>
+   470→                              )}
+   471→                            </td>
+   472→                          </tr>
+   473→                        );
+   474→                      })}
+   475→                    </tbody>
+   476→                  </table>
+   477→                )}
+   478→              </div>
+   479→            </section>
+   480→
+   481→            {/* Paiements reçus */}
+   482→            <section className="rounded-[10px] border">
+   483→              <header className="flex items-center gap-2 border-b px-4 py-2.5">
+   484→                <Receipt className="size-3.5 text-muted-foreground" />
+   485→                <h3 className="text-[13px] font-medium">
+   486→                  Paiements reçus <span className="text-muted-foreground">({data.payments.length})</span>
+   487→                </h3>
+   488→              </header>
+   489→              <div className="max-h-44 overflow-y-auto p-2">
+   490→                {data.payments.length === 0 ? (
+   491→                  <p className="px-2 py-3 text-[13px] text-muted-foreground">Aucun paiement enregistré pour ce bail.</p>
+   492→                ) : (
+   493→                  (data.payments as PaymentItem[]).map((p) => (
+   494→                    <div
+   495→                      key={p.id}
+   496→                      className="flex flex-wrap items-center justify-between gap-2 rounded-md px-2 py-1.5 text-[13px] transition-colors hover:bg-secondary/50"
+   497→                    >
+   498→                      <div className="flex items-center gap-3">
+   499→                        <span className="tnum w-20 text-[12.5px] text-muted-foreground">{fmtDate(p.date)}</span>
+   500→                        <span>{label(PAYMENT_METHODS, p.method)}</span>
+   501→                        {p.reference && (
+   502→                          <span className="hidden text-[12px] text-muted-foreground md:inline">réf. {p.reference}</span>
+   503→                        )}
+   504→                      </div>
+   505→                      <div className="flex items-center gap-3">
+   506→                        {p.invoiceNumber && <span className="tnum text-[12px] text-muted-foreground">{p.invoiceNumber}</span>}
+   507→                        <Money value={p.amount} />
+   508→                      </div>
+   509→                    </div>
+   510→                  ))
+   511→                )}
+   512→              </div>
+   513→            </section>
+   514→          </div>
+   515→        )}
+   516→
+   517→        <DialogFooter className="sm:justify-between">
+   518→          <Button
+   519→            variant="outline"
+   520→            onClick={() => patchStatus("TERMINATED")}
+   521→            disabled={!l || busy || !activeLease}
+   522→            className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+   523→          >
+   524→            <Ban className="size-4" /> Résilier
+   525→          </Button>
+   526→          <div className="flex items-center gap-2">
+   527→            <Button variant="ghost" onClick={onClose}>Fermer</Button>
+   528→            <Button
+   529→              variant="outline"
+   530→              onClick={() => patchStatus("TO_RENEW")}
+   531→              disabled={!l || busy || l.status !== "ACTIVE"}
+   532→            >
+   533→              <RefreshCw className="size-4" /> Marquer à renouveler
+   534→            </Button>
+   535→          </div>
+   536→        </DialogFooter>
+   537→
+   538→        <PaymentDialog
+   539→          open={!!payDue}
+   540→          due={payDue}
+   541→          onClose={() => setPayDue(null)}
+   542→        />
+   543→      </DialogContent>
+   544→    </Dialog>
+   545→  );
+   546→}
+   547→
+   548→function InfoCell({
+   549→  label: cellLabel,
+   550→  value,
+   551→  className,
+   552→}: {
+   553→  label: string;
+   554→  value: React.ReactNode;
+   555→  className?: string;
+   556→}) {
+   557→  return (
+   558→    <div className={className}>
+   559→      <p className="text-[11px] uppercase tracking-[0.08em] text-muted-foreground">{cellLabel}</p>
+   560→      <p className="mt-0.5">{value}</p>
+   561→    </div>
+   562→  );
+   563→}
+   564→
+   565→/* ——— Dialog de création guidée ——— */
+   566→
+   567→function LeaseCreateDialog({
+   568→  open,
+   569→  onClose,
+   570→}: {
+   571→  open: boolean;
+   572→  onClose: () => void;
+   573→}) {
+   574→  const qc = useQueryClient();
+   575→  const [busy, setBusy] = React.useState(false);
+   576→  const [quickTenant, setQuickTenant] = React.useState(false);
+   577→  const [quickForm, setQuickForm] = React.useState({ name: "", phone: "" });
+   578→  const [quickBusy, setQuickBusy] = React.useState(false);
+   579→  const [endMode, setEndMode] = React.useState<"months" | "date">("months");
+   580→
+   581→  const [form, setForm] = React.useState({
+   582→    propertyId: "", tenantId: "", rentAmount: "", chargesAmount: "", chargesIncluded: false,
+   583→    frequency: "MONTHLY", dueDay: "5", startDate: toInputDate(new Date()),
+   584→    months: "12", endDate: "", renewalTacit: true, deposit: "", advance: "",
+   585→    clauses: "", notes: "",
+   586→  });
+   587→  const set = (k: string, v: string | boolean) => setForm((f) => ({ ...f, [k]: v }));
+   588→
+   589→  React.useEffect(() => {
+   590→    if (!open) return;
+   591→    setForm({
+   592→      propertyId: "", tenantId: "", rentAmount: "", chargesAmount: "", chargesIncluded: false,
+   593→      frequency: "MONTHLY", dueDay: "5", startDate: toInputDate(new Date()),
+   594→      months: "12", endDate: "", renewalTacit: true, deposit: "", advance: "",
+   595→      clauses: "", notes: "",
+   596→    });
+   597→    setEndMode("months");
+   598→    setQuickTenant(false);
+   599→    setQuickForm({ name: "", phone: "" });
+   600→  }, [open]);
+   601→
+   602→  const { data: propsData } = useQuery({
+   603→    queryKey: ["properties"],
+   604→    queryFn: () => apiGet<{ properties: PropertyItem[] }>("/api/properties"),
+   605→    enabled: open,
+   606→  });
+   607→  const { data: tenantsData } = useQuery({
+   608→    queryKey: ["tenants"],
+   609→    queryFn: () => apiGet<{ tenants: TenantItem[] }>("/api/tenants"),
+   610→    enabled: open,
+   611→  });
+   612→
+   613→  // Unités disponibles + biens racines non vendus ; unités louées désactivées
+   614→  const propertyOptions = React.useMemo(() => {
+   615→    const all = propsData?.properties ?? [];
+   616→    return all.filter((p) => (p.parentId ? true : p.status !== "SOLD"));
+   617→  }, [propsData]);
+   618→  const isUnitLocked = (p: PropertyItem) =>
+   619→    p.parentId != null && (p.activeLease != null || p.status === "RENTED" || p.status === "SOLD");
+   620→
+   621→  /** Fin de bail = début + durée − 1 jour */
+   622→  function computeEndDate(start: string, months: number): string {
+   623→    const d = parseInputDate(start);
+   624→    if (!d || months <= 0) return "";
+   625→    const e = new Date(d.getFullYear(), d.getMonth() + months, d.getDate());
+   626→    e.setDate(e.getDate() - 1);
+   627→    return toInputDate(e);
+   628→  }
+   629→
+   630→  const resolvedEndDate =
+   631→    endMode === "months" ? computeEndDate(form.startDate, Number(form.months)) : form.endDate;
+   632→
+   633→  async function createQuickTenant() {
+   634→    if (!quickForm.name.trim()) {
+   635→      toast.error("Le nom du locataire est requis.");
+   636→      return;
+   637→    }
+   638→    setQuickBusy(true);
+   639→    try {
+   640→      const { id } = await apiPost<{ id: string }>("/api/tenants", {
+   641→        name: quickForm.name.trim(),
+   642→        type: "INDIVIDUAL",
+   643→        phone: quickForm.phone || undefined,
+   644→      });
+   645→      await qc.invalidateQueries({ queryKey: ["tenants"] });
+   646→      set("tenantId", id);
+   647→      setQuickTenant(false);
+   648→      setQuickForm({ name: "", phone: "" });
+   649→      toast.success("Locataire créé");
+   650→    } catch (e) {
+   651→      toast.error(e instanceof Error ? e.message : "Erreur de création");
+   652→    } finally {
+   653→      setQuickBusy(false);
+   654→    }
+   655→  }
+   656→
+   657→  async function save() {
+   658→    const rentAmount = Number(form.rentAmount);
+   659→    if (!form.propertyId) {
+   660→      toast.error("Sélectionnez le bien ou l'unité.");
+   661→      return;
+   662→    }
+   663→    if (!form.tenantId) {
+   664→      toast.error("Sélectionnez le locataire.");
+   665→      return;
+   666→    }
+   667→    if (!rentAmount || rentAmount <= 0) {
+   668→      toast.error("Saisissez un loyer valide.");
+   669→      return;
+   670→    }
+   671→    if (!form.startDate) {
+   672→      toast.error("La date de début est requise.");
+   673→      return;
+   674→    }
+   675→    if (!resolvedEndDate) {
+   676→      toast.error("Renseignez la durée ou la date de fin du bail.");
+   677→      return;
+   678→    }
+   679→    setBusy(true);
+   680→    try {
+   681→      const res = await apiPost<{ id: string; duesCreated: number }>("/api/leases", {
+   682→        propertyId: form.propertyId,
+   683→        tenantId: form.tenantId,
+   684→        rentAmount,
+   685→        chargesAmount: Number(form.chargesAmount) || 0,
+   686→        chargesIncluded: form.chargesIncluded,
+   687→        frequency: form.frequency,
+   688→        dueDay: Math.max(1, Math.min(28, Number(form.dueDay) || 1)),
+   689→        startDate: form.startDate,
+   690→        endDate: resolvedEndDate,
+   691→        renewal: form.renewalTacit ? "TACIT" : "FIXED",
+   692→        deposit: Number(form.deposit) || 0,
+   693→        advance: Number(form.advance) || 0,
+   694→        clauses: form.clauses || undefined,
+   695→        notes: form.notes || undefined,
+   696→        status: "ACTIVE",
+   697→      });
+   698→      toast.success(`Bail créé — ${res.duesCreated} échéance${res.duesCreated > 1 ? "s" : ""} générée${res.duesCreated > 1 ? "s" : ""}`);
+   699→      await qc.invalidateQueries({ queryKey: ["leases"] });
+   700→      await qc.invalidateQueries({ queryKey: ["dues"] });
+   701→      await qc.invalidateQueries({ queryKey: ["properties"] });
+   702→      await qc.invalidateQueries({ queryKey: ["dashboard"] });
+   703→      await qc.invalidateQueries({ queryKey: ["tenants"] });
+   704→      onClose();
+   705→    } catch (e) {
+   706→      toast.error(e instanceof Error ? e.message : "Erreur de création du bail");
+   707→    } finally {
+   708→      setBusy(false);
+   709→    }
+   710→  }
+   711→
+   712→  return (
+   713→    <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
+   714→      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-[640px]">
+   715→        <DialogHeader>
+   716→          <DialogTitle>Nouveau bail</DialogTitle>
+   717→          <DialogDescription>
+   718→            L&apos;échéancier complet est généré automatiquement à la création.
+   719→          </DialogDescription>
+   720→        </DialogHeader>
+   721→
+   722→        <div className="space-y-5">
+   723→          {/* Le bien */}
+   724→          <section className="space-y-3">
+   725→            <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+   726→              Le bien
+   727→            </p>
+   728→            <Field label="Bien ou unité à louer" required>
+   729→              <select
+   730→                value={form.propertyId}
+   731→                onChange={(e) => set("propertyId", e.target.value)}
+   732→                className={inputCls}
+   733→              >
+   734→                <option value="">Sélectionner…</option>
+   735→                {propertyOptions.map((p) => {
+   736→                  const locked = isUnitLocked(p);
+   737→                  return (
+   738→                    <option key={p.id} value={p.id} disabled={locked}>
+   739→                      {p.name} — {label(PROPERTY_TYPES, p.type)}
+   740→                      {locked ? " (loué)" : ""}
+   741→                    </option>
+   742→                  );
+   743→                })}
+   744→              </select>
+   745→            </Field>
+   746→          </section>
+   747→
+   748→          {/* Le locataire */}
+   749→          <section className="space-y-3">
+   750→            <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+   751→              Le locataire
+   752→            </p>
+   753→            <div className="flex items-end gap-2">
+   754→              <Field label="Locataire" required className="flex-1">
+   755→                <select value={form.tenantId} onChange={(e) => set("tenantId", e.target.value)} className={inputCls}>
+   756→                  <option value="">Sélectionner…</option>
+   757→                  {(tenantsData?.tenants ?? []).map((t) => (
+   758→                    <option key={t.id} value={t.id}>{t.name}</option>
+   759→                  ))}
+   760→                </select>
+   761→              </Field>
+   762→              <Button variant="outline" className="h-9" onClick={() => setQuickTenant((v) => !v)}>
+   763→                <Users className="size-4" /> Nouveau
+   764→              </Button>
+   765→            </div>
+   766→            {quickTenant && (
+   767→              <div className="grid grid-cols-[1fr_1fr_auto] items-end gap-2 rounded-md border bg-secondary/40 p-3">
+   768→                <Field label="Nom" required>
+   769→                  <input
+   770→                    value={quickForm.name}
+   771→                    onChange={(e) => setQuickForm((f) => ({ ...f, name: e.target.value }))}
+   772→                    className={inputCls}
+   773→                    placeholder="Nom complet"
+   774→                  />
+   775→                </Field>
+   776→                <Field label="Téléphone" optional>
+   777→                  <input
+   778→                    value={quickForm.phone}
+   779→                    onChange={(e) => setQuickForm((f) => ({ ...f, phone: e.target.value }))}
+   780→                    className={inputCls}
+   781→                    placeholder="+224 6__ __ __ __"
+   782→                  />
+   783→                </Field>
+   784→                <Button className="h-9" onClick={createQuickTenant} disabled={quickBusy}>
+   785→                  <Plus className="size-4" /> Créer
+   786→                </Button>
+   787→              </div>
+   788→            )}
+   789→          </section>
+   790→
+   791→          {/* Conditions financières */}
+   792→          <section className="space-y-3">
+   793→            <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+   794→              Conditions financières
+   795→            </p>
+   796→            <div className="grid grid-cols-2 gap-4">
+   797→              <Field label="Loyer (GNF)" required>
+   798→                <input
+   799→                  type="number"
+   800→                  min="0"
+   801→                  value={form.rentAmount}
+   802→                  onChange={(e) => set("rentAmount", e.target.value)}
+   803→                  className={inputCls}
+   804→                  placeholder="Ex. 3 500 000"
+   805→                />
+   806→              </Field>
+   807→              <Field label="Charges locatives (GNF)" optional>
+   808→                <input
+   809→                  type="number"
+   810→                  min="0"
+   811→                  value={form.chargesAmount}
+   812→                  onChange={(e) => set("chargesAmount", e.target.value)}
+   813→                  className={inputCls}
+   814→                />
+   815→              </Field>
+   816→              <Field label="Périodicité" required>
+   817→                <select value={form.frequency} onChange={(e) => set("frequency", e.target.value)} className={inputCls}>
+   818→                  {Object.entries(FREQUENCIES).map(([v, l]) => (
+   819→                    <option key={v} value={v}>{l}</option>
+   820→                  ))}
+   821→                </select>
+   822→              </Field>
+   823→              <Field label="Jour d'échéance" required hint="Jour du mois, de 1 à 28">
+   824→                <input
+   825→                  type="number"
+   826→                  min="1"
+   827→                  max="28"
+   828→                  value={form.dueDay}
+   829→                  onChange={(e) => set("dueDay", e.target.value)}
+   830→                  className={inputCls}
+   831→                />
+   832→              </Field>
+   833→              <Field label="Dépôt de garantie (GNF)" optional>
+   834→                <input
+   835→                  type="number"
+   836→                  min="0"
+   837→                  value={form.deposit}
+   838→                  onChange={(e) => set("deposit", e.target.value)}
+   839→                  className={inputCls}
+   840→                  placeholder="Souvent 1 à 3 mois de loyer"
+   841→                />
+   842→              </Field>
+   843→              <Field label="Avance (GNF)" optional>
+   844→                <input
+   845→                  type="number"
+   846→                  min="0"
+   847→                  value={form.advance}
+   848→                  onChange={(e) => set("advance", e.target.value)}
+   849→                  className={inputCls}
+   850→                />
+   851→              </Field>
+   852→            </div>
+   853→            <div className="flex flex-wrap gap-4">
+   854→              <label className="flex items-center gap-2 text-[13px]">
+   855→                <input
+   856→                  type="checkbox"
+   857→                  checked={form.chargesIncluded}
+   858→                  onChange={(e) => set("chargesIncluded", e.target.checked)}
+   859→                  className="accent-[var(--primary)]"
+   860→                />
+   861→                Charges incluses dans le loyer
+   862→              </label>
+   863→              <label className="flex items-center gap-2 text-[13px]">
+   864→                <input
+   865→                  type="checkbox"
+   866→                  checked={form.renewalTacit}
+   867→                  onChange={(e) => set("renewalTacit", e.target.checked)}
+   868→                  className="accent-[var(--primary)]"
+   869→                />
+   870→                Renouvellement tacite
+   871→              </label>
+   872→            </div>
+   873→          </section>
+   874→
+   875→          {/* Durée */}
+   876→          <section className="space-y-3">
+   877→            <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+   878→              Durée du bail
+   879→            </p>
+   880→            <div className="flex items-center gap-2">
+   881→              {[
+   882→                { value: "months", label: "Durée en mois" },
+   883→                { value: "date", label: "Date de fin directe" },
+   884→              ].map((m) => (
+   885→                <button
+   886→                  key={m.value}
+   887→                  onClick={() => setEndMode(m.value as "months" | "date")}
+   888→                  className={cn(
+   889→                    "h-7 rounded-md border px-2.5 text-[12px] transition-colors",
+   890→                    endMode === m.value
+   891→                      ? "border-primary/40 bg-primary/10 text-primary"
+   892→                      : "text-muted-foreground hover:bg-secondary"
+   893→                  )}
+   894→                >
+   895→                  {m.label}
+   896→                </button>
+   897→              ))}
+   898→            </div>
+   899→            <div className="grid grid-cols-2 gap-4">
+   900→              <Field label="Date de début" required>
+   901→                <input
+   902→                  type="date"
+   903→                  value={form.startDate}
+   904→                  onChange={(e) => set("startDate", e.target.value)}
+   905→                  className={inputCls}
+   906→                />
+   907→              </Field>
+   908→              {endMode === "months" ? (
+   909→                <Field
+   910→                  label="Durée (mois)"
+   911→                  required
+   912→                  hint={resolvedEndDate ? `Fin du bail : ${fmtDate(resolvedEndDate)}` : undefined}
+   913→                >
+   914→                  <input
+   915→                    type="number"
+   916→                    min="1"
+   917→                    value={form.months}
+   918→                    onChange={(e) => set("months", e.target.value)}
+   919→                    className={inputCls}
+   920→                  />
+   921→                </Field>
+   922→              ) : (
+   923→                <Field label="Date de fin" required>
+   924→                  <input
+   925→                    type="date"
+   926→                    value={form.endDate}
+   927→                    onChange={(e) => set("endDate", e.target.value)}
+   928→                    className={inputCls}
+   929→                  />
+   930→                </Field>
+   931→              )}
+   932→            </div>
+   933→          </section>
+   934→
+   935→          {/* Clauses */}
+   936→          <section className="space-y-3">
+   937→            <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+   938→              Clauses et notes
+   939→            </p>
+   940→            <Field label="Clauses particulières" optional>
+   941→              <textarea
+   942→                value={form.clauses}
+   943→                onChange={(e) => set("clauses", e.target.value)}
+   944→                className={`${inputCls} h-20 py-2`}
+   945→                placeholder="Préavis, état des lieux, révision du loyer, travaux autorisés…"
+   946→              />
+   947→            </Field>
+   948→            <Field label="Notes internes" optional>
+   949→              <textarea
+   950→                value={form.notes}
+   951→                onChange={(e) => set("notes", e.target.value)}
+   952→                className={`${inputCls} h-16 py-2`}
+   953→              />
+   954→            </Field>
+   955→          </section>
+   956→        </div>
+   957→
+   958→        <DialogFooter>
+   959→          <Button variant="ghost" onClick={onClose}>Annuler</Button>
+   960→          <Button onClick={save} disabled={busy}>
+   961→            <ShieldCheck className="size-4" />
+   962→            {busy ? "Génération de l'échéancier…" : "Créer le bail"}
+   963→          </Button>
+   964→        </DialogFooter>
+   965→      </DialogContent>
+   966→    </Dialog>
+   967→  );
+   968→}
+   969→

@@ -2,9 +2,12 @@
 
 // ————— Composants du design system « luxe discret » —————
 import * as React from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Skeleton } from "@/components/ui/skeleton";
 import { badgeTone, type BadgeTone } from "@/lib/constants";
 import { fmtMoney, fmtMoneyShort, fmtPct } from "@/lib/format";
+import { apiGet } from "@/lib/client";
+import type { FxItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { ChevronRight } from "lucide-react";
 
@@ -49,6 +52,84 @@ export function Percent({
   className?: string;
 }) {
   return <span className={cn("tnum", className)}>{fmtPct(value)}</span>;
+}
+
+/* ——— Taux de change (devises de l'agence, aide à la lecture) ——— */
+/**
+ * Taux de change GNF de l'agence (USD, EUR…), via /api/settings.
+ * Réservé au personnel : en cas d'erreur ou de 403 (compte propriétaire),
+ * repli silencieux sur une liste vide.
+ */
+export function useFxRates() {
+  return useQuery<{ fxRates?: FxItem[] }>({
+    queryKey: ["settings"],
+    queryFn: () => apiGet<{ fxRates?: FxItem[] }>("/api/settings"),
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  });
+}
+
+const FX_SYMBOLS: Record<string, string> = { USD: "$", EUR: "€" };
+
+/**
+ * Montant principal en GNF + équivalent converti en secondaire pour chaque
+ * devise disposant d'un taux (USD, EUR). La conversion n'apparaît QUE si un
+ * taux existe — sinon, rendu strictement identique à <Money>.
+ */
+export function MoneyFx({
+  amount,
+  currency = "GNF",
+  className,
+  tone,
+  short,
+}: {
+  amount: number | null | undefined;
+  currency?: string;
+  className?: string;
+  tone?: "in" | "out";
+  short?: boolean;
+}) {
+  const { data } = useFxRates();
+  const conversions = React.useMemo(() => {
+    if (amount == null || !isFinite(amount) || amount === 0) return [];
+    const rates = data?.fxRates ?? [];
+    const out: { code: string; text: string }[] = [];
+    for (const code of ["USD", "EUR"]) {
+      const fx = rates.find((r) => r.code === code);
+      if (!fx || !fx.rate || fx.rate <= 0) continue;
+      const value = amount / fx.rate;
+      const formatted = new Intl.NumberFormat("fr-FR", {
+        minimumFractionDigits: 0,
+        maximumFractionDigits: 2,
+      }).format(Math.abs(value));
+      out.push({
+        code,
+        text: `${value < 0 ? "−" : ""}${FX_SYMBOLS[code] ?? ""}${formatted}`,
+      });
+    }
+    return out;
+  }, [amount, data?.fxRates]);
+
+  return (
+    <span className={cn("inline-flex flex-col items-start leading-tight", className)}>
+      <Money
+        value={amount}
+        currency={currency}
+        short={short}
+        className={tone === "in" ? "money-in" : tone === "out" ? "money-out" : undefined}
+      />
+      {conversions.length > 0 && (
+        <span className="text-[11px] leading-tight text-muted-foreground tnum whitespace-nowrap">
+          {conversions.map((c, i) => (
+            <React.Fragment key={c.code}>
+              {i > 0 && <span className="mx-1 opacity-50">·</span>}
+              ≈ {c.text}
+            </React.Fragment>
+          ))}
+        </span>
+      )}
+    </span>
+  );
 }
 
 /* ——— Badge de statut ——— */
@@ -350,4 +431,17 @@ export function Gauge({
       </div>
     </div>
   );
+}
+
+/* ——— Habilitation d'écriture : false pour un compte propriétaire cloisonné ——— */
+export function useCanWrite(): boolean {
+  const { data } = useQuery({
+    queryKey: ["session"],
+    queryFn: () => apiGet<{ user: { isStaff?: boolean } | null }>("/api/auth/session"),
+    staleTime: 30_000,
+    retry: false,
+  });
+  // Défaut true pendant le chargement : le personnel ne voit jamais ses
+  // boutons clignoter ; un compte OWNER les voit disparaître à l'arrivée.
+  return data?.user?.isStaff !== false;
 }

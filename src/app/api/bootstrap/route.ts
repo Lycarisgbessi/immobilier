@@ -1,25 +1,15 @@
 import { NextResponse } from "next/server";
-import { db } from "@/lib/db";
 import { getAgency } from "@/lib/agency";
 
+/**
+ * Endpoint public (pré-authentification) : expose UNIQUEMENT l'identité
+ * visuelle de l'agence pour l'écran de connexion et l'habillage.
+ * Toute donnée métier (utilisateurs, comptes, taxes, taux) exige une session
+ * via /api/auth/session, /api/users et /api/settings.
+ */
 export async function GET() {
   try {
     const agency = await getAgency();
-    const [users, owners, taxes, fxRates, accounts] = await Promise.all([
-      db.user.findMany({
-        where: { agencyId: agency.id },
-        select: { id: true, name: true, email: true, role: true },
-        orderBy: { name: "asc" },
-      }),
-      db.owner.findMany({
-        where: { agencyId: agency.id },
-        orderBy: { name: "asc" },
-        include: { _count: { select: { properties: true } } },
-      }),
-      db.tax.findMany({ where: { agencyId: agency.id }, orderBy: { name: "asc" } }),
-      db.fxRate.findMany({ where: { agencyId: agency.id }, orderBy: { code: "asc" } }),
-      db.account.findMany({ where: { agencyId: agency.id }, orderBy: { name: "asc" } }),
-    ]);
     return NextResponse.json({
       agency: {
         id: agency.id,
@@ -33,15 +23,8 @@ export async function GET() {
         legalMentions: agency.legalMentions,
         invoicePrefix: agency.invoicePrefix,
         receiptPrefix: agency.receiptPrefix,
+        lockedUntil: agency.lockedUntil,
       },
-      users,
-      owners: owners.map((o) => ({
-        id: o.id, name: o.name, type: o.type, email: o.email, phone: o.phone,
-        address: o.address, notes: o.notes, propertyCount: o._count.properties,
-      })),
-      taxes,
-      fxRates,
-      accounts,
     });
   } catch (e) {
     console.error(e);

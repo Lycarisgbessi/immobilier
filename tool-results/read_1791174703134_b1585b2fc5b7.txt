@@ -1,0 +1,833 @@
+     1→     1→"use client";
+     2→     2→
+     3→     3→// ————— Fiche d'un bien : onglets Aperçu · Documents · Coûts · Charges · Location · Vente · Finances · Rentabilité · Historique —————
+     4→     4→import * as React from "react";
+     5→     5→import { useQuery, useQueryClient } from "@tanstack/react-query";
+     6→     6→import { toast } from "sonner";
+     7→     7→import { apiGet, apiDelete, apiPatch } from "@/lib/client";
+     8→     8→import { useApp } from "@/lib/store";
+     9→     9→import { PageHeader, KpiCard, SectionCard, Money, StatusBadge, EmptyState, ProgressLux, Gauge, inputCls, useCanWrite } from "@/components/app/ui/bits";
+    10→    10→import { DataTable, type Column } from "@/components/app/ui/data-table";
+    11→    11→import { CostDialog, ChargeDialog, DocDialog, SaleDialog, BulkUnitsDialog } from "./property-dialogs";
+    12→    12→import {
+    13→    13→  PROPERTY_STATUS, PROPERTY_STATUS_TONE, PROPERTY_PURPOSE, PROPERTY_TYPES,
+    14→    14→  COST_CATEGORIES, CHARGE_CATEGORIES, CHARGE_FREQUENCIES, DOC_CATEGORIES,
+    15→    15→  LEASE_STATUS, LEASE_STATUS_TONE, DUE_STATUS, DUE_STATUS_TONE, PAYMENT_METHODS, SALE_STATUS, label, badgeTone,
+    16→    16→} from "@/lib/constants";
+    17→    17→import { fmtMoney, fmtDate, fmtDateLong, fmtPct, fmtMoneyShort } from "@/lib/format";
+    18→    18→import { cn } from "@/lib/utils";
+    19→    19→import { Button } from "@/components/ui/button";
+    20→    20→import {
+    21→    21→  ArrowLeft, Building2, FileText, Plus, Trash2, Wallet, Receipt, Banknote,
+    22→    22→  Tag, Landmark, TrendingUp, History, Upload, DoorOpen, DoorClosed, Hammer, ExternalLink, Home,
+    23→    23→} from "lucide-react";
+    24→    24→
+    25→    25→interface Metrics {
+    26→    26→  costsTotal: number; chargesTotal: number; charges12m: number; rentsTotal: number; rents12m: number;
+    27→    27→  netResult12m: number; grossYield: number | null; netYield: number | null; amortMonths: number | null;
+    28→    28→  amortProgress: number; occupancyRate: number | null; vacancyLossMonthly: number; unitCount: number;
+    29→    29→  rentedUnits: number; dossierCompleteness: number; capitalGain: number | null; capitalGainPct: number | null;
+    30→    30→  holdingMonths: number | null;
+    31→    31→}
+    32→    32→interface Unit {
+    33→    33→  id: string; name: string; level: number | null; status: string; type: string;
+    34→    34→  targetRent: number | null; areaSqm: number | null; metrics: Metrics;
+    35→    35→  activeLease: { tenantName: string; rentAmount: number } | null;
+    36→    36→}
+    37→    37→interface Detail {
+    38→    38→  property: {
+    39→    39→    id: string; parentId: string | null; name: string; reference?: string | null; type: string;
+    40→    40→    address?: string | null; city?: string | null; areaSqm?: number | null; rooms?: number | null;
+    41→    41→    description?: string | null; photoUrl?: string | null; purpose: string; status: string;
+    42→    42→    acquisitionMode?: string | null; targetRent?: number | null; currentValue?: number | null;
+    43→    43→    createdAt: string;
+    44→    44→    owner?: { id: string; name: string } | null;
+    45→    45→    metrics: Metrics;
+    46→    46→    activeLease?: { leaseId: string; tenantName: string; rentAmount: number; endDate: string } | null;
+    47→    47→  };
+    48→    48→  children: Unit[];
+    49→    49→  docs: { id: string; name: string; category: string; docDate?: string | null; expiryDate?: string | null; hasFile?: boolean; comment?: string | null; tags?: string | null; createdAt?: string | null }[];
+    50→    50→  costs: { id: string; category: string; label: string; amount: number; date: string; vendor?: string | null }[];
+    51→    51→  charges: { id: string; category: string; label: string; amount: number; frequency: string; date: string; paidBy: string; status: string; supplier?: string | null }[];
+    52→    52→  leases: { id: string; propertyName: string; tenantName: string; startDate: string; endDate: string; rentAmount: number; status: string; dueDay: number; deposit: number; lateCount?: number }[];
+    53→    53→  dues: { id: string; dueDate: string; amount: number; paidAmount: number; status: string; leaseId: string }[];
+    54→    54→  payments: { id: string; tenantName?: string | null; amount: number; method: string; date: string; invoiceNumber?: string | null }[];
+    55→    55→  invoices: { id: string; number: string; date: string; total: number; status: string; type: string }[];
+    56→    56→  sale: { id: string; buyerName: string; salePrice: number; saleDate: string; fees: number; status: string; capitalGain: number | null; capitalGainPct: number | null; listPrice?: number | null; paymentMode?: string | null } | null;
+    57→    57→  txs: { id: string; type: string; category: string; label: string; amount: number; date: string; accountName?: string | null }[];
+    58→    58→  metricsDetail: { gainLines: { label: string; amount: number; kind: string }[] };
+    59→    59→}
+    60→    60→
+    61→    61→const TABS = [
+    62→    62→  { key: "overview", label: "Aperçu" },
+    63→    63→  { key: "docs", label: "Documents" },
+    64→    64→  { key: "costs", label: "Coûts" },
+    65→    65→  { key: "charges", label: "Charges" },
+    66→    66→  { key: "rental", label: "Location" },
+    67→    67→  { key: "sale", label: "Vente" },
+    68→    68→  { key: "finances", label: "Finances" },
+    69→    69→  { key: "yield", label: "Rentabilité" },
+    70→    70→  { key: "history", label: "Historique" },
+    71→    71→] as const;
+    72→    72→
+    73→    73→export function PropertyDetailPage({ id, onBack }: { id: string; onBack: () => void }) {
+    74→    74→  const canWrite = useCanWrite();
+    75→    75→  const qc = useQueryClient();
+    76→    76→  const setView = useApp((s) => s.setView);
+    77→    77→  const openCreate = useApp((s) => s.openCreate);
+    78→    78→  const [tab, setTab] = React.useState<string>("overview");
+    79→    79→  const [costOpen, setCostOpen] = React.useState(false);
+    80→    80→  const [chargeOpen, setChargeOpen] = React.useState(false);
+    81→    81→  const [docOpen, setDocOpen] = React.useState(false);
+    82→    82→  const [saleOpen, setSaleOpen] = React.useState(false);
+    83→    83→  const [bulkOpen, setBulkOpen] = React.useState(false);
+    84→    84→
+    85→    85→  const { data, isLoading } = useQuery({
+    86→    86→    queryKey: ["property", id],
+    87→    87→    queryFn: () => apiGet<Detail>(`/api/properties/${id}`),
+    88→    88→    enabled: !!id,
+    89→    89→  });
+    90→    90→
+    91→    91→  async function refresh() {
+    92→    92→    await qc.invalidateQueries({ queryKey: ["property", id] });
+    93→    93→    await qc.invalidateQueries({ queryKey: ["properties"] });
+    94→    94→  }
+    95→    95→
+    96→    96→  if (isLoading || !data) {
+    97→    97→    return (
+    98→    98→      <div className="space-y-4">
+    99→    99→        <div className="lux-skeleton h-56 rounded-[14px] bg-secondary" />
+   100→   100→        <div className="lux-skeleton h-24 rounded-[10px] bg-secondary" />
+   101→   101→        <div className="lux-skeleton h-64 rounded-[14px] bg-secondary" />
+   102→   102→      </div>
+   103→   103→    );
+   104→   104→  }
+   105→   105→
+   106→   106→  const p = data.property;
+   107→   107→  const m = p.metrics;
+   108→   108→  const isBuilding = p.type === "BUILDING" && data.children.length > 0;
+   109→   109→  const costDialog = <CostDialog open={costOpen} onClose={() => setCostOpen(false)} propertyId={id} onSaved={refresh} />;
+   110→   110→  const chargeDialog = <ChargeDialog open={chargeOpen} onClose={() => setChargeOpen(false)} propertyId={id} onSaved={refresh} />;
+   111→   111→  const docDialog = <DocDialog open={docOpen} onClose={() => setDocOpen(false)} propertyId={id} onSaved={refresh} />;
+   112→   112→  const saleDialog = <SaleDialog open={saleOpen} onClose={() => setSaleOpen(false)} property={id} propertyName={p.name} onSaved={refresh} />;
+   113→   113→
+   114→   114→  async function previewDoc(docId: string) {
+   115→   115→    try {
+   116→   116→      const res = await apiGet<{ dataUrl: string }>(`/api/docs/${docId}`);
+   117→   117→      const byteString = atob(res.dataUrl.split(",")[1]);
+   118→   118→      const mime = res.dataUrl.split(";")[0].split(":")[1];
+   119→   119→      const ab = new ArrayBuffer(byteString.length);
+   120→   120→      const ia = new Uint8Array(ab);
+   121→   121→      for (let i = 0; i < byteString.length; i++) ia[i] = byteString.charCodeAt(i);
+   122→   122→      const blob = new Blob([ab], { type: mime });
+   123→   123→      window.open(URL.createObjectURL(blob), "_blank");
+   124→   124→    } catch {
+   125→   125→      toast.info("Fichier non stocké en démo — métadonnées seules.");
+   126→   126→    }
+   127→   127→  }
+   128→   128→
+   129→   129→  return (
+   130→   130→    <div className="space-y-5">
+   131→   131→      {/* En-tête photo */}
+   132→   132→      <div className="overflow-hidden rounded-[14px] border bg-card">
+   133→   133→        <div className="relative h-48 bg-secondary md:h-60">
+   134→   134→          {p.photoUrl ? (
+   135→   135→            <img src={p.photoUrl} alt={p.name} className="size-full object-cover" />
+   136→   136→          ) : (
+   137→   137→            <div className="flex size-full items-center justify-center">
+   138→   138→              <Building2 className="size-10 text-muted-foreground/40" />
+   139→   139→            </div>
+   140→   140→          )}
+   141→   141→          <div className="absolute inset-0 bg-gradient-to-t from-black/55 via-transparent to-transparent" />
+   142→   142→          <button
+   143→   143→            onClick={onBack}
+   144→   144→            className="absolute left-4 top-4 flex size-8 items-center justify-center rounded-md bg-white/85 text-[#1a1a1a] transition-opacity hover:opacity-80"
+   145→   145→            aria-label="Retour aux biens"
+   146→   146→          >
+   147→   147→            <ArrowLeft className="size-4" />
+   148→   148→          </button>
+   149→   149→          <div className="absolute bottom-4 left-5 right-5 flex flex-wrap items-end justify-between gap-3 text-white">
+   150→   150→            <div>
+   151→   151→              <h1 className="font-display text-[28px] font-medium leading-tight">{p.name}</h1>
+   152→   152→              <p className="text-[13px] text-white/80">
+   153→   153→                {[label(PROPERTY_TYPES, p.type), p.address, p.city].filter((x) => x && x !== "—").join(" · ")}
+   154→   154→                {p.owner ? ` — ${p.owner.name}` : ""}
+   155→   155→              </p>
+   156→   156→            </div>
+   157→   157→            <div className="flex items-center gap-2">
+   158→   158→              <StatusBadge label={label(PROPERTY_STATUS, p.status)} tone={PROPERTY_STATUS_TONE[p.status] ?? "neutral"} />
+   159→   159→              <span className="rounded-sm border border-white/30 bg-white/10 px-2 py-0.5 text-[11px]">
+   160→   160→                {label(PROPERTY_PURPOSE, p.purpose)}
+   161→   161→              </span>
+   162→   162→            </div>
+   163→   163→          </div>
+   164→   164→        </div>
+   165→   165→
+   166→   166→        {/* KPI */}
+   167→   167→        <div className="grid grid-cols-2 gap-x-4 gap-y-3 p-4 md:grid-cols-3 xl:grid-cols-6">
+   168→   168→          <MiniKpi label="Coût de revient" value={<Money value={m.costsTotal} short />} />
+   169→   169→          <MiniKpi label="Charges cumulées" value={<Money value={m.chargesTotal} short />} tone="out" />
+   170→   170→          <MiniKpi label="Loyers encaissés" value={<Money value={m.rentsTotal} short />} tone="in" />
+   171→   171→          <MiniKpi label="Résultat net 12 mois" value={<Money value={m.netResult12m} short colored />} />
+   172→   172→          <MiniKpi label="Rendement net" value={fmtPct(m.netYield)} />
+   173→   173→          <MiniKpi
+   174→   174→            label="Dossier complet"
+   175→   175→            value={
+   176→   176→              <span className="flex items-center gap-2">
+   177→   177→                <ProgressLux value={m.dossierCompleteness / 100} className="w-16" tone={m.dossierCompleteness >= 70 ? "success" : "warning"} />
+   178→   178→                {m.dossierCompleteness} %
+   179→   179→              </span>
+   180→   180→            }
+   181→   181→          />
+   182→   182→        </div>
+   183→   183→      </div>
+   184→   184→
+   185→   185→      {/* Onglets */}
+   186→   186→      <div className="flex gap-1 overflow-x-auto border-b" role="tablist">
+   187→   187→        {TABS.map((t) => (
+   188→   188→          <button
+   189→   189→            key={t.key}
+   190→   190→            role="tab"
+   191→   191→            aria-selected={tab === t.key}
+   192→   192→            onClick={() => setTab(t.key)}
+   193→   193→            className={cn(
+   194→   194→              "relative whitespace-nowrap px-4 py-2.5 text-[13.5px] transition-colors",
+   195→   195→              tab === t.key ? "font-medium text-foreground" : "text-muted-foreground hover:text-foreground"
+   196→   196→            )}
+   197→   197→          >
+   198→   198→            {t.label}
+   199→   199→            {tab === t.key && <span className="absolute inset-x-3 -bottom-px h-[2px] rounded-full bg-primary" />}
+   200→   200→          </button>
+   201→   201→        ))}
+   202→   202→      </div>
+   203→   203→
+   204→   204→      {/* APERÇU */}
+   205→   205→      {tab === "overview" && (
+   206→   206→        <div className="space-y-4">
+   207→   207→          {isBuilding && (
+   208→   208→            <SectionCard
+   209→   209→              title="Grille des étages et unités"
+   210→   210→              subtitle={`${m.rentedUnits}/${m.unitCount} unités louées — ${fmtPct(m.occupancyRate, 0)} d'occupation · manque à gagner ${fmtMoneyShort(m.vacancyLossMonthly)}/mois`}
+   211→   211→              actions={
+   212→   212→                canWrite ? (
+   213→   213→                  <Button variant="outline" size="sm" onClick={() => setBulkOpen(true)}>
+   214→   214→                    <Plus className="size-3.5" /> Création en masse
+   215→   215→                  </Button>
+   216→   216→                ) : undefined
+   217→   217→              }
+   218→   218→            >
+   219→   219→              <FloorGrid units={data.children} onOpen={(uid) => setView("properties", { propertyId: uid })} />
+   220→   220→              <BulkUnitsDialog open={bulkOpen} onClose={() => setBulkOpen(false)} parentId={id} onSaved={refresh} />
+   221→   221→            </SectionCard>
+   222→   222→          )}
+   223→   223→          {p.parentId && (
+   224→   224→            <button onClick={onBack} className="flex items-center gap-1.5 text-[13px] text-primary hover:underline">
+   225→   225→              <Home className="size-3.5" /> Revenir au bien parent
+   226→   226→            </button>
+   227→   227→          )}
+   228→   228→          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+   229→   229→            <SectionCard title="Description" className="lg:col-span-2">
+   230→   230→              <p className="text-[14px] leading-relaxed text-muted-foreground">
+   231→   231→                {p.description || "Aucune description — ajoutez-en une pour enrichir le dossier."}
+   232→   232→              </p>
+   233→   233→              <dl className="mt-5 grid grid-cols-2 gap-x-6 gap-y-2.5 text-[13px] md:grid-cols-3">
+   234→   234→                <Attr label="Référence" value={p.reference || "—"} />
+   235→   235→                <Attr label="Superficie" value={p.areaSqm ? `${p.areaSqm} m²` : "—"} />
+   236→   236→                <Attr label="Pièces" value={p.rooms ? String(p.rooms) : "—"} />
+   237→   237→                <Attr label="Acquisition" value={p.acquisitionMode ? label({ PURCHASE: "Achat", CONSTRUCTION: "Construction", INHERITANCE: "Héritage", GIFT: "Donation", OTHER: "Autre" }, p.acquisitionMode) : "—"} />
+   238→   238→                <Attr label="Loyer cible" value={p.targetRent ? fmtMoney(p.targetRent) : "—"} />
+   239→   239→                <Attr label="Valeur estimée" value={p.currentValue ? fmtMoney(p.currentValue) : "—"} />
+   240→   240→              </dl>
+   241→   241→            </SectionCard>
+   242→   242→            <SectionCard title="Occupation">
+   243→   243→              <Gauge value={m.occupancyRate ?? 0} label={p.activeLease ? `Loué — ${p.activeLease.tenantName}` : "Non loué"} sub={m.unitCount ? `${m.rentedUnits}/${m.unitCount} unités` : undefined} />
+   244→   244→              {p.activeLease && (
+   245→   245→                <p className="mt-4 border-t pt-3 text-[13px] text-muted-foreground">
+   246→   246→                  Loyer {fmtMoney(p.activeLease.rentAmount)} · fin le {fmtDateLong(p.activeLease.endDate)}
+   247→   247→                </p>
+   248→   248→              )}
+   249→   249→            </SectionCard>
+   250→   250→          </div>
+   251→   251→        </div>
+   252→   252→      )}
+   253→   253→
+   254→   254→      {/* DOCUMENTS */}
+   255→   255→      {tab === "docs" && (
+   256→   256→        <SectionCard
+   257→   257→          title="Documents"
+   258→   258→          subtitle="Dépôt optionnel — jamais bloquant"
+   259→   259→          actions={
+   260→   260→            canWrite ? (
+   261→   261→              <Button size="sm" variant="outline" onClick={() => setDocOpen(true)}>
+   262→   262→                <Upload className="size-3.5" /> Déposer
+   263→   263→              </Button>
+   264→   264→            ) : undefined
+   265→   265→          }
+   266→   266→        >
+   267→   267→          {docDialog}
+   268→   268→          {data.docs.length === 0 ? (
+   269→   269→            <EmptyState icon={FileText} title="Aucun document" hint="Titre foncier, acte d'achat, plans, assurances… déposez ce que vous avez." />
+   270→   270→          ) : (
+   271→   271→            <DataTable
+   272→   272→              rows={data.docs}
+   273→   273→              getId={(d) => d.id}
+   274→   274→              columns={[
+   275→   275→                { key: "name", label: "Document", render: (d) => <span className="font-medium">{d.name}</span> },
+   276→   276→                { key: "category", label: "Catégorie", render: (d) => label(DOC_CATEGORIES, d.category) },
+   277→   277→                { key: "docDate", label: "Date", align: "right", render: (d) => fmtDate(d.docDate) },
+   278→   278→                {
+   279→   279→                  key: "expiryDate", label: "Expiration", align: "right", sortValue: (d) => d.expiryDate ?? "",
+   280→   280→                  render: (d) =>
+   281→   281→                    d.expiryDate ? (
+   282→   282→                      <span className={cn(new Date(d.expiryDate) < new Date() && "text-destructive")}>
+   283→   283→                        {fmtDate(d.expiryDate)}
+   284→   284→                      </span>
+   285→   285→                    ) : (
+   286→   286→                      "—"
+   287→   287→                    ),
+   288→   288→                },
+   289→   289→                {
+   290→   290→                  key: "actions", label: "", align: "right", width: "90px",
+   291→   291→                  render: (d) => (
+   292→   292→                    <span className="flex justify-end gap-1">
+   293→   293→                      {d.hasFile && (
+   294→   294→                        <button onClick={() => previewDoc(d.id)} className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-secondary" title="Aperçu">
+   295→   295→                          <ExternalLink className="size-3.5" />
+   296→   296→                        </button>
+   297→   297→                      )}
+   298→   298→                      <button
+   299→   299→                        onClick={async () => {
+   300→   300→                          if (!confirm(`Supprimer « ${d.name} » ?`)) return;
+   301→   301→                          await apiDelete(`/api/docs/${d.id}`);
+   302→   302→                          toast.success("Document supprimé");
+   303→   303→                          refresh();
+   304→   304→                        }}
+   305→   305→                        className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+   306→   306→                        title="Supprimer"
+   307→   307→                      >
+   308→   308→                        <Trash2 className="size-3.5" />
+   309→   309→                      </button>
+   310→   310→                    </span>
+   311→   311→                  ),
+   312→   312→                },
+   313→   313→              ]}
+   314→   314→            />
+   315→   315→          )}
+   316→   316→        </SectionCard>
+   317→   317→      )}
+   318→   318→
+   319→   319→      {/* COÛTS */}
+   320→   320→      {tab === "costs" && (
+   321→   321→        <SectionCard
+   322→   322→          title="Coûts d'acquisition et de construction"
+   323→   323→          subtitle={`Coût de revient total : ${fmtMoney(m.costsTotal)}`}
+   324→   324→          actions={
+   325→   325→            canWrite ? (
+   326→   326→              <Button size="sm" variant="outline" onClick={() => setCostOpen(true)}>
+   327→   327→                <Plus className="size-3.5" /> Ajouter un coût
+   328→   328→              </Button>
+   329→   329→            ) : undefined
+   330→   330→          }
+   331→   331→        >
+   332→   332→          {costDialog}
+   333→   333→          {data.costs.length === 0 ? (
+   334→   334→            <EmptyState icon={Wallet} title="Aucun coût enregistré" hint="Prix d'achat, frais de notaire, construction, travaux…" />
+   335→   335→          ) : (
+   336→   336→            <DataTable
+   337→   337→              rows={data.costs}
+   338→   338→              getId={(c) => c.id}
+   339→   339→              initialSort={{ key: "date", dir: "desc" }}
+   340→   340→              columns={[
+   341→   341→                { key: "date", label: "Date", sortValue: (c) => c.date, render: (c) => fmtDate(c.date) },
+   342→   342→                { key: "category", label: "Catégorie", render: (c) => label(COST_CATEGORIES, c.category) },
+   343→   343→                { key: "label", label: "Libellé", render: (c) => <span className="font-medium">{c.label}</span> },
+   344→   344→                { key: "vendor", label: "Vendeur / fournisseur", hideBelow: "md", render: (c) => c.vendor ?? "—" },
+   345→   345→                { key: "amount", label: "Montant", align: "right", sortValue: (c) => c.amount, render: (c) => <Money value={c.amount} className="font-medium" /> },
+   346→   346→                {
+   347→   347→                  key: "actions", label: "", align: "right", width: "60px",
+   348→   348→                  render: (c) => (
+   349→   349→                    <button
+   350→   350→                      onClick={async () => {
+   351→   351→                        if (!confirm(`Supprimer « ${c.label} » ?`)) return;
+   352→   352→                        await apiDelete(`/api/costs/${c.id}`);
+   353→   353→                        toast.success("Coût supprimé");
+   354→   354→                        refresh();
+   355→   355→                      }}
+   356→   356→                      className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+   357→   357→                    >
+   358→   358→                      <Trash2 className="size-3.5" />
+   359→   359→                    </button>
+   360→   360→                  ),
+   361→   361→                },
+   362→   362→              ]}
+   363→   363→            />
+   364→   364→          )}
+   365→   365→        </SectionCard>
+   366→   366→      )}
+   367→   367→
+   368→   368→      {/* CHARGES */}
+   369→   369→      {tab === "charges" && (
+   370→   370→        <SectionCard
+   371→   371→          title="Charges d'exploitation"
+   372→   372→          subtitle={`Cumul : ${fmtMoney(m.chargesTotal)} · 12 derniers mois : ${fmtMoney(m.charges12m)}`}
+   373→   373→          actions={
+   374→   374→            canWrite ? (
+   375→   375→              <Button size="sm" variant="outline" onClick={() => setChargeOpen(true)}>
+   376→   376→                <Plus className="size-3.5" /> Ajouter une charge
+   377→   377→              </Button>
+   378→   378→            ) : undefined
+   379→   379→          }
+   380→   380→        >
+   381→   381→          {chargeDialog}
+   382→   382→          {data.charges.length === 0 ? (
+   383→   383→            <EmptyState icon={Receipt} title="Aucune charge" hint="Gardiennage, électricité, entretien, taxes…" />
+   384→   384→          ) : (
+   385→   385→            <DataTable
+   386→   386→              rows={data.charges}
+   387→   387→              getId={(c) => c.id}
+   388→   388→              initialSort={{ key: "date", dir: "desc" }}
+   389→   389→              columns={[
+   390→   390→                { key: "date", label: "Date", sortValue: (c) => c.date, render: (c) => fmtDate(c.date) },
+   391→   391→                { key: "category", label: "Catégorie", render: (c) => label(CHARGE_CATEGORIES, c.category) },
+   392→   392→                { key: "label", label: "Libellé", render: (c) => <span className="font-medium">{c.label}</span> },
+   393→   393→                { key: "frequency", label: "Nature", hideBelow: "md", render: (c) => label(CHARGE_FREQUENCIES, c.frequency) },
+   394→   394→                { key: "paidBy", label: "À la charge de", hideBelow: "md", render: (c) => (c.paidBy === "OWNER" ? "Propriétaire" : "Locataire") },
+   395→   395→                {
+   396→   396→                  key: "status", label: "Statut", align: "center",
+   397→   397→                  render: (c) => (
+   398→   398→                    <StatusBadge label={c.status === "PAID" ? "Payée" : "À payer"} tone={c.status === "PAID" ? "success" : "warning"} />
+   399→   399→                  ),
+   400→   400→                },
+   401→   401→                { key: "amount", label: "Montant", align: "right", sortValue: (c) => c.amount, render: (c) => <Money value={c.amount} /> },
+   402→   402→                {
+   403→   403→                  key: "actions", label: "", align: "right", width: "60px",
+   404→   404→                  render: (c) => (
+   405→   405→                    <button
+   406→   406→                      onClick={async () => {
+   407→   407→                        if (!confirm(`Supprimer « ${c.label} » ?`)) return;
+   408→   408→                        await apiDelete(`/api/charges/${c.id}`);
+   409→   409→                        toast.success("Charge supprimée");
+   410→   410→                        refresh();
+   411→   411→                      }}
+   412→   412→                      className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+   413→   413→                    >
+   414→   414→                      <Trash2 className="size-3.5" />
+   415→   415→                    </button>
+   416→   416→                  ),
+   417→   417→                },
+   418→   418→              ]}
+   419→   419→            />
+   420→   420→          )}
+   421→   421→        </SectionCard>
+   422→   422→      )}
+   423→   423→
+   424→   424→      {/* LOCATION */}
+   425→   425→      {tab === "rental" && (
+   426→   426→        <div className="space-y-4">
+   427→   427→          <SectionCard
+   428→   428→            title="Baux"
+   429→   429→            actions={
+   430→   430→              <Button
+   431→   431→                size="sm"
+   432→   432→                variant="outline"
+   433→   433→                onClick={() => {
+   434→   434→                  setView("leases");
+   435→   435→                  openCreate("lease");
+   436→   436→                }}
+   437→   437→              >
+   438→   438→                <Plus className="size-3.5" /> Créer un bail
+   439→   439→              </Button>
+   440→   440→            }
+   441→   441→          >
+   442→   442→            {data.leases.length === 0 ? (
+   443→   443→              <EmptyState icon={FileText} title="Aucun bail" hint="Créez un bail pour générer l'échéancier des loyers." />
+   444→   444→            ) : (
+   445→   445→              <ul className="divide-y">
+   446→   446→                {data.leases.map((l) => (
+   447→   447→                  <li key={l.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+   448→   448→                    <div>
+   449→   449→                      <p className="text-[14px] font-medium">{l.tenantName}</p>
+   450→   450→                      <p className="text-[12.5px] text-muted-foreground">
+   451→   451→                        Du {fmtDate(l.startDate)} au {fmtDate(l.endDate)} · échéance le {l.dueDay}
+   452→   452→                        {l.lateCount ? ` · ${l.lateCount} échéance(s) en retard` : ""}
+   453→   453→                      </p>
+   454→   454→                    </div>
+   455→   455→                    <div className="flex items-center gap-3">
+   456→   456→                      <Money value={l.rentAmount} className="font-medium" />
+   457→   457→                      <StatusBadge label={label(LEASE_STATUS, l.status)} tone={LEASE_STATUS_TONE[l.status] ?? "neutral"} />
+   458→   458→                    </div>
+   459→   459→                  </li>
+   460→   460→                ))}
+   461→   461→              </ul>
+   462→   462→            )}
+   463→   463→          </SectionCard>
+   464→   464→          <SectionCard title="Échéances de loyer" subtitle="Historique complet">
+   465→   465→            <DataTable
+   466→   466→              rows={data.dues}
+   467→   467→              getId={(d) => d.id}
+   468→   468→              initialSort={{ key: "dueDate", dir: "desc" }}
+   469→   469→              pageSize={10}
+   470→   470→              columns={[
+   471→   471→                { key: "dueDate", label: "Échéance", sortValue: (d) => d.dueDate, render: (d) => fmtDate(d.dueDate) },
+   472→   472→                { key: "amount", label: "Montant", align: "right", render: (d) => <Money value={d.amount} /> },
+   473→   473→                { key: "paidAmount", label: "Encaissé", align: "right", render: (d) => <Money value={d.paidAmount} /> },
+   474→   474→                {
+   475→   475→                  key: "status", label: "Statut", align: "center",
+   476→   476→                  render: (d) => <StatusBadge label={label(DUE_STATUS, d.status)} tone={DUE_STATUS_TONE[d.status] ?? "neutral"} />,
+   477→   477→                },
+   478→   478→              ]}
+   479→   479→            />
+   480→   480→          </SectionCard>
+   481→   481→        </div>
+   482→   482→      )}
+   483→   483→
+   484→   484→      {/* VENTE */}
+   485→   485→      {tab === "sale" && (
+   486→   486→        <SectionCard
+   487→   487→          title="Vente"
+   488→   488→          subtitle={
+   489→   489→            data.sale
+   490→   490→              ? data.sale.status === "SOLD"
+   491→   491→                ? "Vente réalisée — plus-value détaillée"
+   492→   492→                : "Bien en vente"
+   493→   493→              : "Mise en vente ou vente réalisée"
+   494→   494→          }
+   495→   495→          actions={
+   496→   496→            canWrite ? (
+   497→   497→              <Button size="sm" variant="outline" onClick={() => setSaleOpen(true)}>
+   498→   498→                {data.sale ? "Modifier" : "Enregistrer"}
+   499→   499→              </Button>
+   500→   500→            ) : undefined
+   501→   501→          }
+   502→   502→        >
+   503→   503→          {saleDialog}
+   504→   504→          {!data.sale ? (
+   505→   505→            <EmptyState
+   506→   506→              icon={Tag}
+   507→   507→              title="Aucune vente enregistrée"
+   508→   508→              hint="Enregistrez la mise en vente puis la vente : la plus-value intègre toutes les charges payées pendant la détention."
+   509→   509→            />
+   510→   510→          ) : (
+   511→   511→            <SalePanel
+   512→   512→              sale={data.sale}
+   513→   513→              gainLines={data.metricsDetail.gainLines}
+   514→   514→              rentsTotal={m.rentsTotal}
+   515→   515→              holdingMonths={m.holdingMonths}
+   516→   516→            />
+   517→   517→          )}
+   518→   518→        </SectionCard>
+   519→   519→      )}
+   520→   520→
+   521→   521→      {/* FINANCES */}
+   522→   522→      {tab === "finances" && (
+   523→   523→        <SectionCard
+   524→   524→          title="Finances du bien"
+   525→   525→          subtitle={`Entrées ${fmtMoney(m.rentsTotal)} — sorties ${fmtMoney(m.chargesTotal + m.costsTotal)}`}
+   526→   526→        >
+   527→   527→          {data.txs.length === 0 ? (
+   528→   528→            <EmptyState icon={Landmark} title="Aucun mouvement" hint="Les coûts, charges et loyers apparaissent ici." />
+   529→   529→          ) : (
+   530→   530→            <DataTable
+   531→   531→              rows={data.txs}
+   532→   532→              getId={(t) => t.id}
+   533→   533→              initialSort={{ key: "date", dir: "desc" }}
+   534→   534→              pageSize={14}
+   535→   535→              columns={[
+   536→   536→                { key: "date", label: "Date", sortValue: (t) => t.date, render: (t) => fmtDate(t.date) },
+   537→   537→                { key: "type", label: "Type", render: (t) => <StatusBadge label={t.type === "IN" ? "Entrée" : "Sortie"} tone={t.type === "IN" ? "success" : "danger"} /> },
+   538→   538→                { key: "category", label: "Catégorie", render: (t) => label({ ...COST_CATEGORIES, ...CHARGE_CATEGORIES, LOYER: "Loyer", VENTE: "Vente" }, t.category) },
+   539→   539→                { key: "label", label: "Libellé", render: (t) => <span className="font-medium">{t.label}</span> },
+   540→   540→                { key: "accountName", label: "Compte", hideBelow: "md", render: (t) => t.accountName ?? "—" },
+   541→   541→                {
+   542→   542→                  key: "amount", label: "Montant", align: "right", sortValue: (t) => t.amount,
+   543→   543→                  render: (t) => <Money value={t.type === "IN" ? t.amount : -t.amount} colored />,
+   544→   544→                },
+   545→   545→              ]}
+   546→   546→            />
+   547→   547→          )}
+   548→   548→        </SectionCard>
+   549→   549→      )}
+   550→   550→
+   551→   551→      {/* RENTABILITÉ */}
+   552→   552→      {tab === "yield" && (
+   553→   553→        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+   554→   554→          <SectionCard title="Rendement" subtitle="Base : 12 derniers mois">
+   555→   555→            <div className="grid grid-cols-2 gap-4">
+   556→   556→              <KpiCard label="Rendement brut" value={fmtPct(m.grossYield)} hint="Loyers / coût de revient" />
+   557→   557→              <KpiCard label="Rendement net" value={fmtPct(m.netYield)} hint="(Loyers − charges) / coût de revient" tone="accent" />
+   558→   558→            </div>
+   559→   559→            <div className="mt-4 space-y-2 border-t pt-4 text-[13px]">
+   560→   560→              <Row label="Loyers encaissés (12 mois)" value={<Money value={m.rents12m} colored />} />
+   561→   561→              <Row label="Charges (12 mois)" value={<Money value={m.charges12m} />} />
+   562→   562→              <Row label="Résultat net (12 mois)" value={<Money value={m.netResult12m} colored />} />
+   563→   563→              {m.occupancyRate != null && (
+   564→   564→                <Row label="Manque à gagner de la vacance" value={<span className="tnum">{fmtMoney(m.vacancyLossMonthly)} / mois</span>} />
+   565→   565→              )}
+   566→   566→            </div>
+   567→   567→          </SectionCard>
+   568→   568→          <SectionCard title="Amortissement" subtitle="Retour sur investissement">
+   569→   569→            {m.amortMonths != null ? (
+   570→   570→              <>
+   571→   571→                <div className="flex items-end justify-between">
+   572→   572→                  <p className="font-display text-[44px] leading-none font-medium tnum">
+   573→   573→                    {m.amortMonths < 24 ? `${Math.round(m.amortMonths)} mois` : `${(m.amortMonths / 12).toFixed(1).replace(".", ",")} ans`}
+   574→   574→                  </p>
+   575→   575→                  <p className="text-[13px] text-muted-foreground">au rythme actuel</p>
+   576→   576→                </div>
+   577→   577→                <div className="mt-4 space-y-1.5">
+   578→   578→                  <div className="flex justify-between text-[12.5px] text-muted-foreground">
+   579→   579→                    <span>Amortissement du coût de revient</span>
+   580→   580→                    <span className="tnum">{fmtPct(m.amortProgress, 1)}</span>
+   581→   581→                  </div>
+   582→   582→                  <ProgressLux value={m.amortProgress} tone="success" />
+   583→   583→                  <p className="mt-2 text-[12.5px] text-muted-foreground">
+   584→   584→                    {fmtMoney(m.rentsTotal)} encaissés sur {fmtMoney(m.costsTotal)} investis.
+   585→   585→                  </p>
+   586→   586→                </div>
+   587→   587→              </>
+   588→   588→            ) : (
+   589→   589→              <EmptyState
+   590→   590→                icon={TrendingUp}
+   591→   591→                title="Amortissement non calculable"
+   592→   592→                hint="Renseignez le coût de revient et générez des loyers pour estimer le délai de retour sur investissement."
+   593→   593→              />
+   594→   594→            )}
+   595→   595→          </SectionCard>
+   596→   596→        </div>
+   597→   597→      )}
+   598→   598→
+   599→   599→      {/* HISTORIQUE */}
+   600→   600→      {tab === "history" && <HistoryPanel data={data} />}
+   601→   601→
+   602→   602→      {/* Actions rapides flottantes */}
+   603→   603→      {canWrite && (
+   604→   604→      <div className="flex flex-wrap gap-2">
+   605→   605→        <Button variant="outline" size="sm" onClick={() => setCostOpen(true)}><Wallet className="size-3.5" /> Coût</Button>
+   606→   606→        <Button variant="outline" size="sm" onClick={() => setChargeOpen(true)}><Receipt className="size-3.5" /> Charge</Button>
+   607→   607→        <Button variant="outline" size="sm" onClick={() => setDocOpen(true)}><Upload className="size-3.5" /> Document</Button>
+   608→   608→        {p.status !== "SOLD" && (
+   609→   609→          <Button variant="outline" size="sm" onClick={() => setSaleOpen(true)}><Tag className="size-3.5" /> Vente</Button>
+   610→   610→        )}
+   611→   611→        <Button
+   612→   612→          variant="ghost"
+   613→   613→          size="sm"
+   614→   614→          className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+   615→   615→          onClick={async () => {
+   616→   616→            if (!confirm(`Supprimer définitivement « ${p.name} » et toutes ses données ?`)) return;
+   617→   617→            try {
+   618→   618→              await apiDelete(`/api/properties/${id}`);
+   619→   619→              toast.success("Bien supprimé");
+   620→   620→              onBack();
+   621→   621→            } catch (e) {
+   622→   622→              toast.error(e instanceof Error ? e.message : "Erreur");
+   623→   623→            }
+   624→   624→          }}
+   625→   625→        >
+   626→   626→          <Trash2 className="size-3.5" /> Supprimer le bien
+   627→   627→        </Button>
+   628→   628→      </div>
+   629→   629→      )}
+   630→   630→    </div>
+   631→   631→  );
+   632→   632→}
+   633→   633→
+   634→   634→function MiniKpi({ label, value, tone }: { label: string; value: React.ReactNode; tone?: "in" | "out" }) {
+   635→   635→  return (
+   636→   636→    <div>
+   637→   637→      <p className="text-[11px] font-medium uppercase tracking-[0.07em] text-muted-foreground">{label}</p>
+   638→   638→      <p className={cn("mt-0.5 text-[15px] font-medium tnum", tone === "in" && "money-in", tone === "out" && "money-out")}>{value}</p>
+   639→   639→    </div>
+   640→   640→  );
+   641→   641→}
+   642→   642→
+   643→   643→function Attr({ label, value }: { label: string; value: string }) {
+   644→   644→  return (
+   645→   645→    <div>
+   646→   646→      <dt className="text-[11.5px] uppercase tracking-[0.06em] text-muted-foreground">{label}</dt>
+   647→   647→      <dd className="mt-0.5 font-medium">{value}</dd>
+   648→   648→    </div>
+   649→   649→  );
+   650→   650→}
+   651→   651→
+   652→   652→function Row({ label, value }: { label: string; value: React.ReactNode }) {
+   653→   653→  return (
+   654→   654→    <div className="flex items-center justify-between">
+   655→   655→      <span className="text-muted-foreground">{label}</span>
+   656→   656→      <span className="font-medium">{value}</span>
+   657→   657→    </div>
+   658→   658→  );
+   659→   659→}
+   660→   660→
+   661→   661→function FloorGrid({ units, onOpen }: { units: Unit[]; onOpen: (id: string) => void }) {
+   662→   662→  const levels = new Map<number | null, Unit[]>();
+   663→   663→  for (const u of units) {
+   664→   664→    const arr = levels.get(u.level) ?? [];
+   665→   665→    arr.push(u);
+   666→   666→    levels.set(u.level, arr);
+   667→   667→  }
+   668→   668→  const sorted = [...levels.entries()].sort((a, b) => (b[0] ?? 0) - (a[0] ?? 0));
+   669→   669→  return (
+   670→   670→    <div className="space-y-3">
+   671→   671→      {sorted.map(([level, us]) => (
+   672→   672→        <div key={level ?? 0}>
+   673→   673→          <p className="mb-1.5 text-[11.5px] font-medium uppercase tracking-[0.08em] text-muted-foreground">
+   674→   674→            {level != null ? `${level}${level === 1 ? "ᵉʳ" : "ᵉ"} niveau` : "Unités"}
+   675→   675→          </p>
+   676→   676→          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+   677→   677→            {us.map((u) => {
+   678→   678→              const rented = !!u.activeLease;
+   679→   679→              const works = u.status === "WORKS";
+   680→   680→              return (
+   681→   681→                <button
+   682→   682→                  key={u.id}
+   683→   683→                  onClick={() => onOpen(u.id)}
+   684→   684→                  className={cn(
+   685→   685→                    "group rounded-[10px] border p-3 text-left transition-all hover:shadow-[0_2px_10px_rgba(20,15,5,0.06)]",
+   686→   686→                    rented ? "border-success/30 bg-success/5" : works ? "border-warning/30 bg-warning/5" : "border-border bg-background"
+   687→   687→                  )}
+   688→   688→                >
+   689→   689→                  <div className="flex items-center justify-between">
+   690→   690→                    <span className="text-[13.5px] font-medium">{u.name}</span>
+   691→   691→                    {rented ? (
+   692→   692→                      <DoorClosed className="size-4 text-success" />
+   693→   693→                    ) : (
+   694→   694→                      <DoorOpen className="size-4 text-muted-foreground/60" />
+   695→   695→                    )}
+   696→   696→                  </div>
+   697→   697→                  <p className="mt-1 text-[11.5px] text-muted-foreground">
+   698→   698→                    {rented ? u.activeLease!.tenantName : u.status === "WORKS" ? "En travaux" : "Libre"}
+   699→   699→                  </p>
+   700→   700→                  <p className="mt-0.5 text-[11.5px] tnum text-muted-foreground">
+   701→   701→                    {u.activeLease ? fmtMoneyShort(u.activeLease.rentAmount) : u.targetRent ? `cible ${fmtMoneyShort(u.targetRent)}` : "—"}
+   702→   702→                  </p>
+   703→   703→                </button>
+   704→   704→              );
+   705→   705→            })}
+   706→   706→          </div>
+   707→   707→        </div>
+   708→   708→      ))}
+   709→   709→    </div>
+   710→   710→  );
+   711→   711→}
+   712→   712→
+   713→   713→function SalePanel({
+   714→   714→  sale, gainLines, rentsTotal, holdingMonths,
+   715→   715→}: {
+   716→   716→  sale: NonNullable<Detail["sale"]>;
+   717→   717→  gainLines: { label: string; amount: number; kind: string }[];
+   718→   718→  rentsTotal: number;
+   719→   719→  holdingMonths: number | null;
+   720→   720→}) {
+   721→   721→  const catLabel = (k: string) => label({ ...COST_CATEGORIES }, k);
+   722→   722→  const costOfOwnership = gainLines.filter((l) => l.kind === "out").reduce((s, l) => s + l.amount, 0);
+   723→   723→  return (
+   724→   724→    <div className="space-y-5">
+   725→   725→      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+   726→   726→        <KpiCard
+   727→   727→          label={sale.status === "SOLD" ? "Plus-value réalisée" : "Coût total de détention"}
+   728→   728→          value={
+   729→   729→            sale.status === "SOLD" ? (
+   730→   730→              <Money value={sale.capitalGain} short colored />
+   731→   731→            ) : (
+   732→   732→              <Money value={costOfOwnership} short />
+   733→   733→            )
+   734→   734→          }
+   735→   735→          hint={
+   736→   736→            sale.status === "SOLD"
+   737→   737→              ? `${fmtPct(sale.capitalGainPct)} du coût de détention · détention ${holdingMonths ? Math.round(holdingMonths) + " mois" : "—"}`
+   738→   738→              : "Achat + frais + travaux + charges cumulées"
+   739→   739→          }
+   740→   740→          tone={sale.status === "SOLD" ? (sale.capitalGain ?? 0) >= 0 ? "in" : "out" : undefined}
+   741→   741→        />
+   742→   742→        <KpiCard label="Prix de vente" value={<Money value={sale.salePrice} short />} hint={sale.buyerName} />
+   743→   743→        <KpiCard label="Loyers encaissés (à part)" value={<Money value={rentsTotal} short colored />} hint="Présentés séparément de la plus-value" />
+   744→   744→      </div>
+   745→   745→
+   746→   746→      <div className="overflow-hidden rounded-[10px] border">
+   747→   747→        <table className="w-full text-[13px]">
+   748→   748→          <tbody className="divide-y">
+   749→   749→            {gainLines.map((l, i) => (
+   750→   750→              <tr key={i}>
+   751→   751→                <td className="px-4 py-2.5">
+   752→   752→                  {l.kind === "out" && l.label === "Charges d'exploitation cumulées"
+   753→   753→                    ? l.label
+   754→   754→                    : catLabel(l.label)}
+   755→   755→                </td>
+   756→   756→                <td className={cn("px-4 py-2.5 text-right tnum", l.kind === "out" ? "text-destructive" : "money-in")}>
+   757→   757→                  {l.kind === "out" ? "−" : "+"}{" "}
+   758→   758→                  <Money value={l.amount} />
+   759→   759→                </td>
+   760→   760→              </tr>
+   761→   761→            ))}
+   762→   762→            <tr className="bg-secondary/60 font-medium">
+   763→   763→              <td className="px-4 py-3">
+   764→   764→                {sale.status === "SOLD" ? "Plus-value" : "Coût total de détention"}
+   765→   765→              </td>
+   766→   766→              <td className="px-4 py-3 text-right tnum">
+   767→   767→                {sale.status === "SOLD" ? <Money value={sale.capitalGain} colored /> : <Money value={costOfOwnership} />}
+   768→   768→              </td>
+   769→   769→            </tr>
+   770→   770→          </tbody>
+   771→   771→        </table>
+   772→   772→      </div>
+   773→   773→      <p className="text-[12.5px] text-muted-foreground">
+   774→   774→        Détente de {holdingMonths ? Math.round(holdingMonths) : "—"} mois · vente du {fmtDateLong(sale.saleDate)} ·
+   775→   775→        mode {sale.paymentMode === "CASH" ? "comptant" : "échelonné"}.
+   776→   776→      </p>
+   777→   777→    </div>
+   778→   778→  );
+   779→   779→}
+   780→   780→
+   781→   781→function HistoryPanel({ data }: { data: Detail }) {
+   782→   782→  type Ev = { date: Date; label: string; detail: string; kind: string; amount?: number };
+   783→   783→  const events: Ev[] = [
+   784→   784→    ...data.costs.map((c) => ({ date: new Date(c.date), label: "Coût", detail: c.label, kind: "cost", amount: c.amount })),
+   785→   785→    ...data.charges.map((c) => ({ date: new Date(c.date), label: "Charge", detail: c.label, kind: "charge", amount: c.amount })),
+   786→   786→    ...data.leases.map((l) => ({ date: new Date(l.startDate), label: "Bail", detail: `${l.tenantName} — ${fmtMoney(l.rentAmount)}/mois`, kind: "lease" })),
+   787→   787→    ...data.payments.map((p) => ({ date: new Date(p.date), label: "Encaissement", detail: `${p.tenantName ?? ""} · ${PAYMENT_METHODS[p.method] ?? p.method}`, kind: "payment", amount: p.amount })),
+   788→   788→    ...data.docs.map((d) => ({ date: new Date(d.createdAt ?? ""), label: "Document", detail: d.name, kind: "doc" })),
+   789→   789→  ];
+   790→   790→  if (data.sale) {
+   791→   791→    events.push({ date: new Date(data.sale.saleDate), label: "Vente", detail: `${data.sale.buyerName} — ${fmtMoney(data.sale.salePrice)}`, kind: "sale", amount: data.sale.salePrice });
+   792→   792→  }
+   793→   793→  events.sort((a, b) => b.date.getTime() - a.date.getTime());
+   794→   794→  const icons: Record<string, React.ComponentType<{ className?: string }>> = {
+   795→   795→    cost: Wallet, charge: Receipt, lease: FileText, payment: Banknote, doc: Upload, sale: Tag,
+   796→   796→  };
+   797→   797→  const KIND_TONE: Record<string, string> = {
+   798→   798→    cost: "bg-secondary text-muted-foreground",
+   799→   799→    charge: "bg-secondary text-muted-foreground",
+   800→   800→    lease: "bg-primary/10 text-primary",
+   801→   801→    payment: "bg-success/10 text-success",
+   802→   802→    doc: "bg-secondary text-muted-foreground",
+   803→   803→    sale: "bg-primary/10 text-primary",
+   804→   804→  };
+   805→   805→  if (events.length === 0) {
+   806→   806→    return <EmptyState icon={History} title="Aucun historique" hint="Les opérations du bien apparaîtront ici." />;
+   807→   807→  }
+   808→   808→  return (
+   809→   809→    <SectionCard title="Historique" subtitle="Chronologie de toutes les opérations">
+   810→   810→      <ol className="relative ml-3 space-y-4 border-l pl-5">
+   811→   811→        {events.slice(0, 60).map((e, i) => {
+   812→   812→          const Icon = icons[e.kind] ?? History;
+   813→   813→          return (
+   814→   814→            <li key={i} className="relative">
+   815→   815→              <span className={cn("absolute -left-[30px] flex size-6 items-center justify-center rounded-full border", KIND_TONE[e.kind])}>
+   816→   816→                <Icon className="size-3" />
+   817→   817→              </span>
+   818→   818→              <div className="flex flex-wrap items-baseline justify-between gap-2">
+   819→   819→                <p className="text-[13.5px]">
+   820→   820→                  <span className="font-medium">{e.label}</span> — {e.detail}
+   821→   821→                </p>
+   822→   822→                <span className="text-[12px] text-muted-foreground">
+   823→   823→                  {e.amount != null ? <Money value={e.amount} short /> : ""} {fmtDate(e.date)}
+   824→   824→                </span>
+   825→   825→              </div>
+   826→   826→            </li>
+   827→   827→          );
+   828→   828→        })}
+   829→   829→      </ol>
+   830→   830→    </SectionCard>
+   831→   831→  );
+   832→   832→}
+   833→   833→

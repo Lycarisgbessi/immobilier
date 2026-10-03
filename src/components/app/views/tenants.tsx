@@ -5,6 +5,7 @@ import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { apiGet, apiPost, apiPatch, apiDelete } from "@/lib/client";
+import { toCsv, downloadCsv, parseCsv } from "@/lib/csv";
 import { useApp } from "@/lib/store";
 import type { TenantItem, LeaseItem, DueItem, PaymentItem } from "@/lib/types";
 import { fmtDate } from "@/lib/format";
@@ -12,14 +13,14 @@ import {
   TENANT_TYPES, LEASE_STATUS, LEASE_STATUS_TONE, DUE_STATUS, DUE_STATUS_TONE, PAYMENT_METHODS, label,
 } from "@/lib/constants";
 import {
-  PageHeader, SectionCard, Money, StatusBadge, ProgressLux, Field, inputCls, SkeletonRows,
+  PageHeader, SectionCard, Money, StatusBadge, ProgressLux, Field, inputCls, SkeletonRows, useCanWrite,
 } from "@/components/app/ui/bits";
 import { DataTable, type Column } from "@/components/app/ui/data-table";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { Users, User, Building2, Pencil, Trash2, Plus, ShieldCheck, FileSignature, CalendarClock, Receipt } from "lucide-react";
+import { Users, User, Building2, Pencil, Trash2, Plus, ShieldCheck, FileSignature, CalendarClock, Receipt, Download, Upload, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 interface TenantDetail {
@@ -32,6 +33,7 @@ interface TenantDetail {
 /* ——— Écran principal ——— */
 
 export function TenantsView() {
+  const canWrite = useCanWrite();
   const tenantId = useApp((s) => s.tenantId); // arrivée depuis la palette de commandes
   const createKind = useApp((s) => s.createKind);
   const openCreate = useApp((s) => s.openCreate);
@@ -39,12 +41,38 @@ export function TenantsView() {
 
   const [detailId, setDetailId] = React.useState<string | null>(tenantId);
   const [createOpen, setCreateOpen] = React.useState(false);
+  const [importOpen, setImportOpen] = React.useState(false);
 
   const { data, isLoading } = useQuery({
     queryKey: ["tenants"],
     queryFn: () => apiGet<{ tenants: TenantItem[] }>("/api/tenants"),
   });
   const tenants = data?.tenants ?? [];
+
+  // Export CSV du portefeuille locataires — visible pour tous, même OWNER en lecture
+  function exportCsv() {
+    if (tenants.length === 0) {
+      toast.info("Aucun locataire à exporter.");
+      return;
+    }
+    const csv = toCsv(
+      TENANT_CSV_HEADERS,
+      tenants.map((t) => [
+        t.name,
+        label(TENANT_TYPES, t.type),
+        t.email ?? "",
+        t.phone ?? "",
+        t.idNumber ?? "",
+        t.profession ?? "",
+        t.employer ?? "",
+        t.guarantor ?? "",
+        t.address ?? "",
+        t.notes ?? "",
+      ])
+    );
+    downloadCsv(`locataires-${ymdStamp()}.csv`, csv);
+    toast.success(`Export CSV téléchargé — ${tenants.length} locataire${tenants.length > 1 ? "s" : ""}`);
+  }
 
   // Intention globale : « Nouveau » → « Un locataire »
   React.useEffect(() => {
@@ -146,9 +174,21 @@ export function TenantsView() {
         title="Locataires"
         subtitle={`${tenants.length} locataire${tenants.length > 1 ? "s" : ""} — personnes physiques et entreprises`}
         actions={
-          <Button onClick={() => setCreateOpen(true)}>
-            <Plus className="size-4" /> Nouveau locataire
-          </Button>
+          <>
+            <Button variant="outline" onClick={exportCsv} aria-label="Exporter les locataires en CSV">
+              <Download className="size-4" /> Exporter CSV
+            </Button>
+            {canWrite && (
+              <Button variant="outline" onClick={() => setImportOpen(true)} aria-label="Importer des locataires depuis un CSV">
+                <Upload className="size-4" /> Importer CSV
+              </Button>
+            )}
+            {canWrite && (
+              <Button onClick={() => setCreateOpen(true)}>
+                <Plus className="size-4" /> Nouveau locataire
+              </Button>
+            )}
+          </>
         }
       />
 
@@ -167,9 +207,11 @@ export function TenantsView() {
           emptyTitle="Aucun locataire"
           emptyHint="Créez votre premier locataire — le nom suffit pour démarrer."
           emptyAction={
-            <Button onClick={() => setCreateOpen(true)}>
-              <Plus className="size-4" /> Nouveau locataire
-            </Button>
+            canWrite ? (
+              <Button onClick={() => setCreateOpen(true)}>
+                <Plus className="size-4" /> Nouveau locataire
+              </Button>
+            ) : undefined
           }
         />
       </SectionCard>
@@ -182,6 +224,7 @@ export function TenantsView() {
         }}
       />
       <TenantDialog open={createOpen} onClose={() => setCreateOpen(false)} />
+      {canWrite && <TenantCsvImportDialog open={importOpen} onOpenChange={setImportOpen} />}
     </div>
   );
 }
@@ -195,6 +238,7 @@ function TenantDetailDialog({
   tenantId: string | null;
   onClose: () => void;
 }) {
+  const canWrite = useCanWrite();
   const qc = useQueryClient();
   const [editOpen, setEditOpen] = React.useState(false);
 
@@ -407,6 +451,7 @@ function TenantDetailDialog({
         )}
 
         <DialogFooter className="sm:justify-between">
+          {canWrite && (
           <Button
             variant="outline"
             onClick={remove}
@@ -415,6 +460,7 @@ function TenantDetailDialog({
           >
             <Trash2 className="size-4" /> Supprimer
           </Button>
+          )}
           <div className="flex items-center gap-2">
             <Button variant="ghost" onClick={onClose}>Fermer</Button>
             <Button onClick={() => setEditOpen(true)} disabled={!t}>
@@ -585,6 +631,317 @@ function TenantDialog({
           <Button onClick={save} disabled={busy}>
             <ShieldCheck className="size-4" />
             {busy ? "Enregistrement…" : editing ? "Enregistrer" : "Créer le locataire"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/* ——— CSV : en-têtes, alias d'import (sans accents/casse) et dialog d'import ——— */
+
+const TENANT_CSV_HEADERS = [
+  "Nom", "Type", "Email", "Téléphone", "N° pièce d'identité", "Profession",
+  "Employeur", "Garant", "Adresse", "Notes",
+];
+
+const TENANT_ALIASES = {
+  name: ["nom", "name", "libelle"],
+  type: ["type", "typelocataire", "categorie"],
+  email: ["email", "mail", "courriel", "adresseemail"],
+  phone: ["telephone", "phone", "tel", "portable", "mobile", "contact"],
+  idNumber: ["npieceidentite", "npiece", "numeropieceidentite", "numeropiece", "pieceidentite", "idnumber", "cni"],
+  profession: ["profession", "metier", "fonction"],
+  employer: ["employeur", "employer"],
+  guarantor: ["garant", "caution"],
+  address: ["adresse", "address"],
+  notes: ["notes", "note", "commentaire", "observations", "remarques"],
+} as const;
+
+/** aaaammjj pour les noms de fichiers d'export */
+function ymdStamp(): string {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}`;
+}
+
+/** Normalise une clé : minuscules, sans accents, sans ponctuation (aligné sur parseCsv) */
+function normKey(s: string): string {
+  return s
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "");
+}
+
+/** Premier champ renseigné parmi les alias d'en-tête */
+function pick(row: Record<string, string>, aliases: readonly string[]): string {
+  for (const a of aliases) {
+    const v = row[a];
+    if (v && v.trim()) return v.trim();
+  }
+  return "";
+}
+
+/** Accepte la clé d'énum OU son libellé français, sinon repli */
+function resolveEnum(raw: string, map: Record<string, string>, fallback: string): string {
+  const u = normKey(raw);
+  if (!u) return fallback;
+  const byKey = Object.keys(map).find((k) => normKey(k) === u);
+  if (byKey) return byKey;
+  const byLabel = Object.entries(map).find(([, l]) => normKey(l) === u);
+  return byLabel ? byLabel[0] : fallback;
+}
+
+/** Retire les champs vides/null avant l'envoi */
+function cleanBody(obj: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v == null) continue;
+    if (typeof v === "string" && !v.trim()) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+interface TenantImportRow {
+  line: number;
+  name: string;
+  typeLabel: string;
+  contact: string;
+  errors: string[];
+  payload: {
+    name: string; type: string; email?: string; phone?: string; idNumber?: string;
+    profession?: string; employer?: string; guarantor?: string; address?: string; notes?: string;
+  } | null;
+}
+
+function validateTenantRow(row: Record<string, string>, line: number): TenantImportRow {
+  const errors: string[] = [];
+  const get = (key: keyof typeof TENANT_ALIASES) => pick(row, TENANT_ALIASES[key]);
+
+  const name = get("name");
+  if (!name) errors.push("Nom requis");
+
+  const type = resolveEnum(get("type"), TENANT_TYPES, "INDIVIDUAL");
+  const phone = get("phone");
+  const email = get("email");
+
+  return {
+    line,
+    name,
+    typeLabel: label(TENANT_TYPES, type),
+    contact: phone || email || "—",
+    errors,
+    payload: errors.length
+      ? null
+      : {
+          name,
+          type,
+          email: email || undefined,
+          phone: phone || undefined,
+          idNumber: get("idNumber") || undefined,
+          profession: get("profession") || undefined,
+          employer: get("employer") || undefined,
+          guarantor: get("guarantor") || undefined,
+          address: get("address") || undefined,
+          notes: get("notes") || undefined,
+        },
+  };
+}
+
+function TenantCsvImportDialog({
+  open,
+  onOpenChange,
+}: {
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+}) {
+  const qc = useQueryClient();
+  const fileRef = React.useRef<HTMLInputElement>(null);
+  const [fileName, setFileName] = React.useState("");
+  const [rows, setRows] = React.useState<TenantImportRow[] | null>(null);
+  const [busy, setBusy] = React.useState(false);
+  const [progress, setProgress] = React.useState({ done: 0, total: 0 });
+
+  React.useEffect(() => {
+    if (!open) {
+      setRows(null);
+      setFileName("");
+      setProgress({ done: 0, total: 0 });
+      if (fileRef.current) fileRef.current.value = "";
+    }
+  }, [open]);
+
+  function downloadTemplate() {
+    const csv = toCsv(TENANT_CSV_HEADERS, [
+      ["Aissata Barry", "INDIVIDUAL", "aissata@exemple.gn", "+224 622 11 22 33", "C-123456", "Commerçante", "Sotiba SA", "Mamadou Barry", "Ratoma, Conakry", "Bonne payeuse"],
+      ["Cellcom Guinée SA", "COMPANY", "contact@cellcom.gn", "+224 655 00 00 00", "", "", "", "", "Kaloum, Conakry", ""],
+    ]);
+    downloadCsv("modele-locataires.csv", csv);
+    toast.info("Modèle téléchargé — conservez la ligne d'en-têtes telle quelle.");
+  }
+
+  function pickFile(f: File | null) {
+    if (!f) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = parseCsv(String(reader.result));
+        if (parsed.length === 0) {
+          toast.error("Fichier vide ou illisible — utilisez le modèle comme base.");
+          setRows(null);
+          return;
+        }
+        setFileName(f.name);
+        setRows(parsed.map((data, i) => validateTenantRow(data, i + 2)));
+      } catch {
+        toast.error("Lecture du fichier impossible.");
+      }
+    };
+    reader.onerror = () => toast.error("Lecture du fichier impossible.");
+    reader.readAsText(f, "utf-8");
+  }
+
+  const valid = rows?.filter((r) => r.payload) ?? [];
+  const invalid = rows ? rows.length - valid.length : 0;
+
+  async function runImport() {
+    if (valid.length === 0) return;
+    setBusy(true);
+    setProgress({ done: 0, total: valid.length });
+    let ok = 0;
+    let fail = 0;
+    for (const r of valid) {
+      if (!r.payload) continue;
+      try {
+        await apiPost<{ id: string }>("/api/tenants", cleanBody(r.payload));
+        ok++;
+      } catch (e) {
+        fail++;
+        toast.error(`Ligne ${r.line} — ${e instanceof Error ? e.message : "échec de l'import"}`);
+      }
+      setProgress((p) => ({ ...p, done: p.done + 1 }));
+    }
+    setBusy(false);
+    await qc.invalidateQueries({ queryKey: ["tenants"] });
+    if (fail === 0) toast.success(`${ok} locataire${ok > 1 ? "s" : ""} importé${ok > 1 ? "s" : ""}`);
+    else toast.info(`Import terminé — ${ok} succès, ${fail} échec${fail > 1 ? "s" : ""}`);
+    onOpenChange(false);
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>Importer des locataires (CSV)</DialogTitle>
+          <DialogDescription>
+            Chaque ligne valide crée un locataire — le type inconnu ou absent vaut « Personne physique ».
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-4">
+          {/* 1. Modèle */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-secondary/40 px-3 py-2.5">
+            <p className="text-[12.5px] text-muted-foreground">
+              Colonnes attendues : Nom, Type, Email, Téléphone, N° pièce d&apos;identité, Profession, Employeur, Garant, Adresse, Notes.
+            </p>
+            <Button variant="outline" size="sm" onClick={downloadTemplate} className="shrink-0">
+              <Download className="size-3.5" /> Télécharger le modèle
+            </Button>
+          </div>
+
+          {/* 2. Fichier */}
+          <label
+            className="flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-md border border-dashed px-4 py-6 text-center transition-colors hover:border-primary/50 hover:bg-secondary/50"
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => {
+              e.preventDefault();
+              pickFile(e.dataTransfer.files?.[0] ?? null);
+            }}
+          >
+            <Upload className="size-5 text-muted-foreground" />
+            <span className="text-[13px] font-medium">
+              {fileName || "Glisser un fichier .csv ou cliquer pour parcourir"}
+            </span>
+            <span className="text-[11.5px] text-muted-foreground">
+              Séparateur ; ou , — encodage UTF-8 (Excel : « CSV UTF-8 »)
+            </span>
+            <input
+              ref={fileRef}
+              type="file"
+              accept=".csv,text/csv"
+              className="hidden"
+              onChange={(e) => pickFile(e.target.files?.[0] ?? null)}
+              aria-label="Sélectionner un fichier CSV"
+            />
+          </label>
+
+          {/* 3. Prévisualisation */}
+          {rows && (
+            <div className="space-y-2">
+              <div className="rounded-md border">
+                <div className="max-h-72 overflow-y-auto">
+                  <table className="w-full border-collapse text-[12.5px]">
+                    <thead className="sticky top-0 z-10">
+                      <tr className="border-b bg-secondary/70">
+                        <th className="px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-[0.07em] text-muted-foreground">Ligne</th>
+                        <th className="px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-[0.07em] text-muted-foreground">Nom</th>
+                        <th className="px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-[0.07em] text-muted-foreground">Type</th>
+                        <th className="hidden px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-[0.07em] text-muted-foreground sm:table-cell">Contact</th>
+                        <th className="px-3 py-2 text-right text-[11px] font-semibold uppercase tracking-[0.07em] text-muted-foreground">Contrôle</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rows.map((r) => (
+                        <tr key={r.line} className="border-b last:border-0">
+                          <td className="tnum px-3 py-1.5 text-muted-foreground">{r.line}</td>
+                          <td className="max-w-40 truncate px-3 py-1.5" title={r.name || undefined}>{r.name || "—"}</td>
+                          <td className="px-3 py-1.5">{r.typeLabel}</td>
+                          <td className="hidden max-w-36 truncate px-3 py-1.5 text-muted-foreground sm:table-cell">{r.contact}</td>
+                          <td className="px-3 py-1.5 text-right">
+                            {r.errors.length === 0 ? (
+                              <StatusBadge label="OK" tone="success" />
+                            ) : (
+                              <span title={r.errors.join(" · ")}>
+                                <StatusBadge label={r.errors.join(" · ")} tone="danger" />
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* 4. Compteur + progression */}
+              <p className="text-[13px]" aria-live="polite">
+                <span className="font-medium text-success">{valid.length} ligne{valid.length > 1 ? "s" : ""} valide{valid.length > 1 ? "s" : ""}</span>
+                {invalid > 0 && (
+                  <span className="text-destructive"> — {invalid} erreur{invalid > 1 ? "s" : ""} ignorée{invalid > 1 ? "s" : ""}</span>
+                )}
+              </p>
+              {busy && (
+                <div className="space-y-1.5" aria-live="polite">
+                  <div className="flex items-center justify-between text-[12px] text-muted-foreground">
+                    <span className="flex items-center gap-1.5">
+                      <Loader2 className="size-3 animate-spin" /> Import en cours…
+                    </span>
+                    <span className="tnum">{progress.done}/{progress.total}</span>
+                  </div>
+                  <ProgressLux value={progress.done / progress.total} />
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <DialogFooter>
+          <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>Annuler</Button>
+          <Button onClick={runImport} disabled={busy || valid.length === 0}>
+            {busy ? <Loader2 className="size-4 animate-spin" /> : <Upload className="size-4" />}
+            {busy ? `Import ${progress.done}/${progress.total}…` : `Importer ${valid.length} locataire${valid.length > 1 ? "s" : ""}`}
           </Button>
         </DialogFooter>
       </DialogContent>

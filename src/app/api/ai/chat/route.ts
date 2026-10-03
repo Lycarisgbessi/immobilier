@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import ZAI from "z-ai-web-dev-sdk";
 import { db } from "@/lib/db";
-import { getAgency } from "@/lib/agency";
+import { getScope } from "@/lib/agency";
 import { computeAllMetrics } from "@/lib/calc";
 import { PROPERTY_TYPES } from "@/lib/constants";
 import { fmtMoney, fmtDate } from "@/lib/format";
@@ -9,26 +9,46 @@ import type { AiChatResponse, AiAction } from "@/lib/types";
 
 const DAY = 86400000;
 
-function buildContext(agencyId: string): Promise<string> {
+function buildContext(agencyId: string, ownerId: string | null): Promise<string> {
   return (async () => {
     const now = new Date();
+    // Cloisonnement propriétaire : le contexte IA est limité à son périmètre
+    // (biens possédés + unités rattachées), sinon agence entière (staff)
+    const selfScope = ownerId ? { OR: [{ ownerId }, { parent: { ownerId } }] } : {};
+    const propertyIds = ownerId
+      ? (
+          await db.property.findMany({
+            where: { agencyId, ...selfScope },
+            select: { id: true },
+          })
+        ).map((p) => p.id)
+      : null;
     const [agency, properties, dues, leases, charges, tenants] = await Promise.all([
       db.agency.findFirst({ where: { id: agencyId } }),
-      db.property.findMany({ where: { agencyId } }),
+      db.property.findMany({ where: { agencyId, ...selfScope } }),
       db.due.findMany({
-        where: { agencyId },
+        where: { agencyId, ...(propertyIds ? { propertyId: { in: propertyIds } } : {}) },
         include: {
           lease: { select: { property: { select: { name: true } }, tenant: { select: { name: true } } } },
         },
       }),
       db.lease.findMany({
-        where: { agencyId, status: "ACTIVE" },
+        where: { agencyId, status: "ACTIVE", ...(propertyIds ? { propertyId: { in: propertyIds } } : {}) },
         include: { property: { select: { name: true } }, tenant: { select: { name: true } } },
       }),
       db.charge.findMany({
-        where: { agencyId, date: { gte: new Date(now.getTime() - 365 * DAY) } },
+        where: {
+          agencyId,
+          date: { gte: new Date(now.getTime() - 365 * DAY) },
+          ...(propertyIds ? { propertyId: { in: propertyIds } } : {}),
+        },
       }),
-      db.tenant.findMany({ where: { agencyId } }),
+      db.tenant.findMany({
+        where: {
+          agencyId,
+          ...(propertyIds ? { leases: { some: { propertyId: { in: propertyIds } } } } : {}),
+        },
+      }),
     ]);
     const bundle = await computeAllMetrics(agencyId);
 
@@ -114,13 +134,14 @@ du contexte fourni (format JSON). Règles :
 
 export async function POST(req: NextRequest) {
   try {
-    const agencyId = (await getAgency());
+    // Habilitation : session obligatoire + périmètre (cloisonnement OWNER)
+    const { agencyId, ownerId } = await getScope();
     const { question } = await req.json();
     if (!question || String(question).trim().length < 2) {
       return NextResponse.json({ error: "Question requise" }, { status: 400 });
     }
 
-    const context = await buildContext(agencyId.id);
+    const context = await buildContext(agencyId, ownerId);
     const userMessage = `Données du portefeuille (JSON) :\n${context}\n\nQuestion : ${String(question)}`;
 
     let lastError: unknown = null;

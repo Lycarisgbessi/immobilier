@@ -6,7 +6,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTheme } from "next-themes";
 import { toast } from "sonner";
 import { apiGet, apiPost } from "@/lib/client";
-import { useApp, type ViewKey } from "@/lib/store";
+import { useApp, PERIOD_OPTIONS, type ViewKey, type PeriodMonths } from "@/lib/store";
+import { fmtDateLong } from "@/lib/format";
 import { CommandPalette } from "./command-palette";
 import { NotificationsBell } from "./notifications";
 import { Login } from "./login";
@@ -18,6 +19,7 @@ import { RentsView } from "./views/rents";
 import { InvoicesView } from "./views/invoices";
 import { SalesView } from "./views/sales";
 import { ChargesView } from "./views/charges";
+import { IncidentsView } from "./views/incidents";
 import { FinancesView } from "./views/finances";
 import { DocumentsView } from "./views/documents";
 import { ReportsView } from "./views/reports";
@@ -27,7 +29,7 @@ import type { Agency, SessionUser } from "@/lib/types";
 import {
   LayoutDashboard, Building2, Users, FileSignature, Banknote, FileText, Tag,
   Receipt, Landmark, FolderOpen, BarChart3, Sparkles, Settings, Search, Plus,
-  Moon, Sun, PanelLeftClose, PanelLeftOpen, LogOut, ChevronDown, Loader2,
+  Moon, Sun, PanelLeftClose, PanelLeftOpen, LogOut, ChevronDown, Loader2, Lock, Wrench,
 } from "lucide-react";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
@@ -36,7 +38,7 @@ import { USER_ROLES } from "@/lib/constants";
 import { cn } from "@/lib/utils";
 import { useIsMobile } from "@/hooks/use-mobile";
 
-const NAV: { view: ViewKey; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+const NAV: { view: ViewKey; label: string; icon: React.ComponentType<{ className?: string }>; staffOnly?: boolean }[] = [
   { view: "dashboard", label: "Tableau de bord", icon: LayoutDashboard },
   { view: "properties", label: "Biens", icon: Building2 },
   { view: "tenants", label: "Locataires", icon: Users },
@@ -45,7 +47,8 @@ const NAV: { view: ViewKey; label: string; icon: React.ComponentType<{ className
   { view: "invoices", label: "Factures", icon: FileText },
   { view: "sales", label: "Ventes", icon: Tag },
   { view: "charges", label: "Charges & dépenses", icon: Receipt },
-  { view: "finances", label: "Finances", icon: Landmark },
+  { view: "incidents", label: "Interventions", icon: Wrench },
+  { view: "finances", label: "Finances", icon: Landmark, staffOnly: true },
   { view: "documents", label: "Documents", icon: FolderOpen },
   { view: "reports", label: "Rapports", icon: BarChart3 },
   { view: "ai", label: "Assistant IA", icon: Sparkles },
@@ -54,6 +57,8 @@ const NAV: { view: ViewKey; label: string; icon: React.ComponentType<{ className
 
 export function AppShell() {
   const { view, setView, sidebarCollapsed, toggleSidebar, openPalette, openCreate } = useApp();
+  const period = useApp((s) => s.period);
+  const setPeriod = useApp((s) => s.setPeriod);
   const queryClient = useQueryClient();
   const { resolvedTheme, setTheme } = useTheme();
   const [mounted, setMounted] = React.useState(false);
@@ -98,14 +103,24 @@ export function AppShell() {
   const agency = bootstrap?.agency;
   const collapsed = sidebarCollapsed;
 
+  // Compte propriétaire cloisonné (isStaff = false) : navigation seule, pas d'écritures
+  const canWrite = session.isStaff !== false;
+
   const newMenu: { label: string; kind: Parameters<typeof openCreate>[0]; view: ViewKey }[] = [
     { label: "Un bien", kind: "property", view: "properties" },
     { label: "Un locataire", kind: "tenant", view: "tenants" },
+    { label: "Un propriétaire", kind: "owner", view: "properties" },
     { label: "Un bail", kind: "lease", view: "leases" },
     { label: "Un encaissement", kind: "payment", view: "rents" },
     { label: "Une charge", kind: "charge", view: "charges" },
     { label: "Un mouvement financier", kind: "tx", view: "finances" },
   ];
+  const writableMenu = canWrite ? newMenu : [];
+
+  // Verrouillage de période (bandeau d'avertissement tant que la date est future)
+  const lockedUntilDate = agency?.lockedUntil ? new Date(agency.lockedUntil) : null;
+  const periodLocked =
+    lockedUntilDate != null && !isNaN(lockedUntilDate.getTime()) && lockedUntilDate.getTime() > Date.now();
 
   return (
     <div className="flex h-screen overflow-hidden bg-background">
@@ -135,7 +150,7 @@ export function AppShell() {
         {/* Menu */}
         <div className="flex-1 overflow-y-auto px-2.5 py-3">
           <ul className="space-y-0.5">
-            {NAV.map((item) => {
+            {NAV.filter((item) => session.isStaff !== false || !item.staffOnly).map((item) => {
               const active = view === item.view || (view === "properties" && item.view === "properties");
               return (
                 <li key={item.view}>
@@ -181,7 +196,11 @@ export function AppShell() {
               <button
                 onClick={async () => {
                   await apiPost("/api/auth/logout");
+                  // Purge de TOUT le cache puis rechargement complet :
+                  // retour garanti à l'écran de connexion, aucune donnée
+                  // résiduelle en mémoire (postes partagés).
                   queryClient.clear();
+                  window.location.assign(window.location.origin + "/");
                 }}
                 className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-destructive"
                 aria-label="Se déconnecter"
@@ -214,32 +233,57 @@ export function AppShell() {
           >
             <Search className="size-3.5" />
             <span className="flex-1 text-left">Rechercher…</span>
-            <kbd className="rounded border bg-secondary px-1.5 py-0.5 text-[10px] font-medium">Ctrl K</kbd>
+            <kbd className="hidden rounded border bg-secondary px-1.5 py-0.5 text-[10px] font-medium sm:inline">Ctrl K</kbd>
           </button>
 
           <div className="ml-auto flex items-center gap-2">
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button className="flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-[13px] font-medium text-primary-foreground transition-opacity hover:opacity-90">
-                  <Plus className="size-3.5" />
-                  <span className="hidden sm:inline">Nouveau</span>
-                  <ChevronDown className="size-3 opacity-70" />
+            {/* Sélecteur de période globale (3 / 6 / 12 / 24 mois) */}
+            <div
+              className="hidden items-center gap-0.5 rounded-md border p-0.5 md:flex"
+              role="group"
+              aria-label="Période d'analyse globale"
+            >
+              {PERIOD_OPTIONS.map((p) => (
+                <button
+                  key={p}
+                  onClick={() => setPeriod(p as PeriodMonths)}
+                  aria-pressed={period === p}
+                  className={cn(
+                    "rounded-sm px-2 py-1 text-[11.5px] tnum transition-colors",
+                    period === p
+                      ? "bg-secondary font-medium text-foreground"
+                      : "text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  {p} m
                 </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-52">
-                {newMenu.map((m) => (
-                  <DropdownMenuItem
-                    key={m.kind}
-                    onClick={() => {
-                      if (view !== m.view) setView(m.view);
-                      openCreate(m.kind);
-                    }}
-                  >
-                    {m.label}
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
+              ))}
+            </div>
+
+            {writableMenu.length > 0 && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button className="flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-[13px] font-medium text-primary-foreground transition-opacity hover:opacity-90">
+                    <Plus className="size-3.5" />
+                    <span className="hidden sm:inline">Nouveau</span>
+                    <ChevronDown className="size-3 opacity-70" />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-52">
+                  {writableMenu.map((m) => (
+                    <DropdownMenuItem
+                      key={m.kind}
+                      onClick={() => {
+                        if (view !== m.view) setView(m.view);
+                        openCreate(m.kind);
+                      }}
+                    >
+                      {m.label}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
 
             <NotificationsBell />
 
@@ -255,6 +299,20 @@ export function AppShell() {
           </div>
         </header>
 
+        {/* Bandeau de verrouillage de période */}
+        {periodLocked && lockedUntilDate && (
+          <div
+            role="status"
+            className="flex shrink-0 items-center gap-2 border-b bg-warning/10 px-4 py-2 text-[12.5px] text-warning md:px-6"
+          >
+            <Lock className="size-3.5 shrink-0" aria-hidden="true" />
+            <span>
+              Période verrouillée jusqu'au {fmtDateLong(lockedUntilDate)} — écritures rétroactives
+              bloquées
+            </span>
+          </div>
+        )}
+
         {/* Contenu */}
         <main className="flex-1 overflow-y-auto">
           <div className="mx-auto flex min-h-full w-full max-w-[1440px] flex-col px-4 py-6 md:px-8">
@@ -267,6 +325,7 @@ export function AppShell() {
               {view === "invoices" && <InvoicesView />}
               {view === "sales" && <SalesView />}
               {view === "charges" && <ChargesView />}
+              {view === "incidents" && <IncidentsView />}
               {view === "finances" && <FinancesView />}
               {view === "documents" && <DocumentsView />}
               {view === "reports" && <ReportsView />}

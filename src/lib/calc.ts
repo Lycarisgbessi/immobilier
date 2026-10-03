@@ -106,10 +106,13 @@ export async function computeAllMetrics(agencyId: string): Promise<MetricsBundle
     }
   }
 
-  // Charges
+  // Charges — SEULEMENT les charges PAYÉES (trésorerie réelle) : chargesTotal
+  // et charges12m alimentent les rendements ET la plus-value, tous deux basés
+  // sur l'argent réellement sorti (une charge à payer n'est pas encore une dépense).
   for (const ch of charges) {
     const m = metrics.get(ch.propertyId);
     if (!m) continue;
+    if (ch.status !== "PAID") continue;
     const amt = ch.amount * (ch.rate || 1);
     m.chargesTotal += amt;
     const d = new Date(ch.date);
@@ -221,6 +224,7 @@ export async function computeAllMetrics(agencyId: string): Promise<MetricsBundle
     }
     const sale = soldProp.get(p.id);
     if (sale) {
+      // chargesTotal ne compte que les charges payées (cf. boucle ci-dessus)
       const costOfOwnership = m.costsTotal + m.chargesTotal;
       m.capitalGain = sale.salePrice - sale.fees - costOfOwnership;
       m.capitalGainPct = costOfOwnership > 0 ? m.capitalGain / costOfOwnership : null;

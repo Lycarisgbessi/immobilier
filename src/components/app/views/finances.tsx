@@ -5,10 +5,10 @@ import * as React from "react";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { apiGet, apiPost, apiDelete } from "@/lib/client";
-import { useApp } from "@/lib/store";
+import { useApp, PERIOD_OPTIONS, type PeriodMonths } from "@/lib/store";
 import type { TxItem, AccountItem, PropertyItem } from "@/lib/types";
 import {
-  KpiCard, PageHeader, SectionCard, Money, StatusBadge, Field, inputCls, SkeletonRows, EmptyState,
+  KpiCard, PageHeader, SectionCard, Money, MoneyFx, StatusBadge, Field, inputCls, SkeletonRows, EmptyState,
 } from "@/components/app/ui/bits";
 import { DataTable, type Column } from "@/components/app/ui/data-table";
 import { InOutChart } from "@/components/app/ui/charts";
@@ -32,21 +32,9 @@ const TX_CATEGORY_LABELS: Record<string, string> = {
   AUTRE: "Autre",
 };
 
-type PeriodKey = "12m" | "6m" | "90d" | "30d";
-
-const PERIODS: { key: PeriodKey; label: string }[] = [
-  { key: "12m", label: "12 mois" },
-  { key: "6m", label: "6 mois" },
-  { key: "90d", label: "90 jours" },
-  { key: "30d", label: "30 jours" },
-];
-
-function fromDate(p: PeriodKey): Date {
+function fromDateMonths(months: PeriodMonths): Date {
   const d = new Date();
-  if (p === "6m") d.setMonth(d.getMonth() - 6);
-  else if (p === "90d") d.setDate(d.getDate() - 90);
-  else if (p === "30d") d.setDate(d.getDate() - 30);
-  else d.setFullYear(d.getFullYear() - 1);
+  d.setMonth(d.getMonth() - months);
   return d;
 }
 
@@ -76,9 +64,11 @@ export function FinancesView() {
     }
   }, [createKind, openCreate]);
 
-  const [period, setPeriod] = React.useState<PeriodKey>("12m");
-  const kpiFromIso = React.useMemo(() => fromDate("12m").toISOString(), []);
-  const periodFromIso = React.useMemo(() => fromDate(period).toISOString(), [period]);
+  // Période d'analyse : partagée avec le sélecteur global de la barre supérieure
+  const period = useApp((s) => s.period);
+  const setPeriod = useApp((s) => s.setPeriod);
+  const kpiFromIso = React.useMemo(() => fromDateMonths(12).toISOString(), []);
+  const periodFromIso = React.useMemo(() => fromDateMonths(period).toISOString(), [period]);
 
   const { data: kpiData, isLoading: kpiLoading } = useQuery({
     queryKey: ["tx", "12m"],
@@ -116,7 +106,7 @@ export function FinancesView() {
   // Série mensuelle : loyers encaissés / autres entrées / sorties
   const chartData = React.useMemo(() => {
     const now = new Date();
-    const start = fromDate(period);
+    const start = fromDateMonths(period);
     const buckets: { key: string; label: string; rents: number; otherIn: number; out: number }[] = [];
     const cur = new Date(start.getFullYear(), start.getMonth(), 1);
     while (cur <= now) {
@@ -297,27 +287,27 @@ export function FinancesView() {
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <KpiCard
           label="Entrées 12 mois"
-          value={<Money value={kpis.inSum} short />}
+          value={<MoneyFx amount={kpis.inSum} short tone="in" />}
           tone="in"
           hint="Loyers et autres encaissements"
           loading={kpiLoading}
         />
         <KpiCard
           label="Sorties 12 mois"
-          value={<Money value={kpis.outSum} short />}
+          value={<MoneyFx amount={kpis.outSum} short tone="out" />}
           tone="out"
           hint="Charges, coûts et dépenses"
           loading={kpiLoading}
         />
         <KpiCard
           label="Solde net 12 mois"
-          value={<Money value={kpis.net} short colored />}
+          value={<MoneyFx amount={kpis.net} short tone={kpis.net >= 0 ? "in" : "out"} />}
           hint="Entrées − sorties"
           loading={kpiLoading}
         />
         <KpiCard
           label="Total comptes"
-          value={<Money value={accountsTotal} short />}
+          value={<MoneyFx amount={accountsTotal} short />}
           hint={`${accounts.length} compte${accounts.length > 1 ? "s" : ""} de trésorerie`}
           loading={accLoading}
         />
@@ -361,23 +351,23 @@ export function FinancesView() {
         )}
       </SectionCard>
 
-      {/* Graphique + période */}
+      {/* Graphique + période (sélecteur synchronisé avec la période globale du shell) */}
       <SectionCard
         title="Entrées et sorties"
         subtitle="Agrégation mensuelle sur la période sélectionnée"
         actions={
-          <div className="flex items-center gap-1 rounded-md border p-0.5" role="group" aria-label="Période">
-            {PERIODS.map((p) => (
+          <div className="flex items-center gap-1 rounded-md border p-0.5" role="group" aria-label="Période d'analyse">
+            {PERIOD_OPTIONS.map((p) => (
               <button
-                key={p.key}
-                onClick={() => setPeriod(p.key)}
-                aria-pressed={period === p.key}
+                key={p}
+                onClick={() => setPeriod(p as PeriodMonths)}
+                aria-pressed={period === p}
                 className={cn(
-                  "rounded-sm px-2.5 py-1 text-[12px] transition-colors",
-                  period === p.key ? "bg-secondary font-medium" : "text-muted-foreground hover:text-foreground"
+                  "rounded-sm px-2.5 py-1 text-[12px] tnum transition-colors",
+                  period === p ? "bg-secondary font-medium" : "text-muted-foreground hover:text-foreground"
                 )}
               >
-                {p.label}
+                {p} mois
               </button>
             ))}
           </div>

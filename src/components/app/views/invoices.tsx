@@ -10,24 +10,56 @@ import { INVOICE_TYPES, INVOICE_STATUS, INVOICE_STATUS_TONE, label } from "@/lib
 import { fmtDate, fmtDateLong, fmtMoney } from "@/lib/format";
 import {
   KpiCard, PageHeader, SectionCard, Money, StatusBadge,
-  Field, inputCls,
+  Field, inputCls, useCanWrite,
 } from "@/components/app/ui/bits";
 import { DataTable, type Column } from "@/components/app/ui/data-table";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
 } from "@/components/ui/dialog";
-import { FileText, Plus, Printer } from "lucide-react";
+import { FileText, Plus, Printer, FileOutput } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 const CHAMPAGNE = "#b08d57";
 
+/** Charge rebillable payée renvoyée par GET /api/charges?rebillable=1 */
+interface RebillableCharge {
+  id: string;
+  label: string;
+  amount: number;
+  currency: string;
+  date: string;
+  propertyName?: string | null;
+  /** Déjà portée sur une facture de refacturation (refsJson) — à exclure */
+  refactured?: boolean;
+}
+
 export function InvoicesView() {
+  const canWrite = useCanWrite();
   const qc = useQueryClient();
   const [selected, setSelected] = React.useState<InvoiceItem | null>(null);
   const [createOpen, setCreateOpen] = React.useState(false);
   const [typeFilter, setTypeFilter] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState("");
+  const [convertBusyId, setConvertBusyId] = React.useState<string | null>(null);
+
+  /** Conversion d'une proforma en facture définitive (numérotée). */
+  async function convertProforma(i: InvoiceItem) {
+    setConvertBusyId(i.id);
+    try {
+      const res = await apiPatch<{ id: string; number: string }>(`/api/invoices/${i.id}`, {
+        action: "convert",
+      });
+      toast.success(`Proforma convertie en ${res.number}`);
+      await qc.invalidateQueries({ queryKey: ["invoices"] });
+      await qc.invalidateQueries({ queryKey: ["dashboard"] });
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Conversion impossible");
+    } finally {
+      setConvertBusyId(null);
+    }
+  }
 
   const { data, isLoading } = useQuery({
     queryKey: ["invoices"],
@@ -111,6 +143,29 @@ export function InvoicesView() {
         <StatusBadge label={label(INVOICE_STATUS, i.status)} tone={INVOICE_STATUS_TONE[i.status] ?? "neutral"} />
       ),
     },
+    {
+      key: "actions",
+      label: "",
+      align: "right",
+      width: "56px",
+      render: (i) =>
+        canWrite && i.type === "PROFORMA" && (i.status === "ISSUED" || i.status === "DRAFT") ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 px-2 text-muted-foreground hover:text-foreground"
+            disabled={convertBusyId === i.id}
+            onClick={(e) => {
+              e.stopPropagation();
+              convertProforma(i);
+            }}
+            title="Convertir en facture"
+            aria-label={`Convertir la proforma ${i.number} en facture`}
+          >
+            <FileOutput className="size-3.5" />
+          </Button>
+        ) : null,
+    },
   ];
 
   return (
@@ -119,9 +174,11 @@ export function InvoicesView() {
         title="Factures et reçus"
         subtitle="Quittances de loyer, factures, proformas et avoirs — imprimables en PDF"
         actions={
-          <Button onClick={() => setCreateOpen(true)}>
-            <Plus className="size-4" /> Nouvelle facture
-          </Button>
+          canWrite ? (
+            <Button onClick={() => setCreateOpen(true)}>
+              <Plus className="size-4" /> Nouvelle facture
+            </Button>
+          ) : undefined
         }
       />
 
@@ -196,9 +253,11 @@ export function InvoicesView() {
           emptyTitle="Aucun document"
           emptyHint="Les quittances sont générées automatiquement à chaque encaissement."
           emptyAction={
-            <Button variant="outline" onClick={() => setCreateOpen(true)}>
-              <Plus className="size-4" /> Nouvelle facture
-            </Button>
+            canWrite ? (
+              <Button variant="outline" onClick={() => setCreateOpen(true)}>
+                <Plus className="size-4" /> Nouvelle facture
+              </Button>
+            ) : undefined
           }
           initialSort={{ key: "date", dir: "desc" }}
           pageSize={12}
@@ -243,12 +302,31 @@ function NewInvoiceDialog({
   onOpenChange: (v: boolean) => void;
   onCreated: (number: string) => void;
 }) {
+  const qc = useQueryClient();
   const [type, setType] = React.useState<string>("PROFORMA");
   const [date, setDate] = React.useState(() => new Date().toISOString().slice(0, 10));
   const [clientName, setClientName] = React.useState("");
   const [notes, setNotes] = React.useState("");
   const [lines, setLines] = React.useState<DraftLine[]>([{ label: "", qty: "1", unitPrice: "" }]);
+  const [chargeIds, setChargeIds] = React.useState<Set<string>>(new Set());
   const [busy, setBusy] = React.useState(false);
+
+  const isCharges = type === "CHARGES";
+
+  // Charges payées refacturables (le serveur marque celles déjà refacturées via refsJson)
+  const { data: rebillData, isLoading: rebillLoading } = useQuery({
+    queryKey: ["charges", "rebillable"],
+    queryFn: () => apiGet<{ charges: RebillableCharge[] }>("/api/charges?rebillable=1"),
+    enabled: open && isCharges,
+  });
+  const rebillableCharges = React.useMemo(
+    () => (rebillData?.charges ?? []).filter((c) => !c.refactured),
+    [rebillData]
+  );
+  const selectedChargesTotal = React.useMemo(
+    () => rebillableCharges.filter((c) => chargeIds.has(c.id)).reduce((s, c) => s + c.amount, 0),
+    [rebillableCharges, chargeIds]
+  );
 
   const reset = () => {
     setType("PROFORMA");
@@ -256,7 +334,16 @@ function NewInvoiceDialog({
     setClientName("");
     setNotes("");
     setLines([{ label: "", qty: "1", unitPrice: "" }]);
+    setChargeIds(new Set());
   };
+
+  const toggleCharge = (id: string) =>
+    setChargeIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
 
   const num = (v: string) => {
     const n = Number(v.replace(",", ".").replace(/\s/g, ""));
@@ -267,12 +354,32 @@ function NewInvoiceDialog({
   const validLines = lines.filter((l) => l.label.trim() && lineAmount(l) > 0);
 
   const submit = async () => {
-    if (!validLines.length) {
-      toast.error("Renseignez au moins une ligne avec un libellé et un montant.");
-      return;
-    }
     setBusy(true);
     try {
+      if (isCharges) {
+        // Refacturation : une ligne par charge, client déduit du bail actif côté serveur
+        if (chargeIds.size === 0) {
+          toast.error("Sélectionnez au moins une charge à refacturer.");
+          return;
+        }
+        const res = await apiPost<{ id: string; number: string }>("/api/invoices", {
+          type: "CHARGES",
+          chargeIds: Array.from(chargeIds),
+          notes: notes.trim() || undefined,
+        });
+        await qc.invalidateQueries({ queryKey: ["invoices"] });
+        await qc.invalidateQueries({ queryKey: ["charges"] });
+        reset();
+        onOpenChange(false);
+        toast.success(`Facture ${res.number} émise`, {
+          description: `${chargeIds.size} charge${chargeIds.size > 1 ? "s" : ""} refacturée${chargeIds.size > 1 ? "s" : ""} au locataire.`,
+        });
+        return;
+      }
+      if (!validLines.length) {
+        toast.error("Renseignez au moins une ligne avec un libellé et un montant.");
+        return;
+      }
       const res = await apiPost<{ id: string; number: string }>("/api/invoices", {
         type,
         date,
@@ -314,7 +421,15 @@ function NewInvoiceDialog({
 
         <div className="grid grid-cols-2 gap-3">
           <Field label="Type de document" required>
-            <select value={type} onChange={(e) => setType(e.target.value)} className={inputCls} aria-label="Type de document">
+            <select
+              value={type}
+              onChange={(e) => {
+                setType(e.target.value);
+                setChargeIds(new Set());
+              }}
+              className={inputCls}
+              aria-label="Type de document"
+            >
               {CREATE_TYPES.map((t) => (
                 <option key={t} value={t}>{label(INVOICE_TYPES, t)}</option>
               ))}
@@ -325,74 +440,129 @@ function NewInvoiceDialog({
           </Field>
         </div>
 
-        <Field label="Client (facultatif)">
-          <input
-            value={clientName}
-            onChange={(e) => setClientName(e.target.value)}
-            placeholder="Nom du client ou du locataire"
-            className={inputCls}
-          />
-        </Field>
-
-        <div className="space-y-2">
-          <div className="flex items-baseline justify-between">
-            <p className="text-[13px] font-medium">Lignes</p>
-            <p className="tnum text-[12.5px] text-muted-foreground">
-              Sous-total : <span className="font-medium text-foreground">{fmtMoney(subtotal)}</span>
+        {isCharges ? (
+          <div className="space-y-2">
+            <div className="flex items-baseline justify-between">
+              <p className="text-[13px] font-medium">Charges payées à refacturer</p>
+              <p className="tnum text-[12.5px] text-muted-foreground">
+                Total sélectionné : <span className="font-medium text-foreground">{fmtMoney(selectedChargesTotal)}</span>
+              </p>
+            </div>
+            {rebillLoading ? (
+              <div className="space-y-2">
+                {Array.from({ length: 3 }).map((_, i) => (
+                  <div key={i} className="lux-skeleton h-11 rounded-md bg-secondary" style={{ opacity: 1 - i * 0.15 }} />
+                ))}
+              </div>
+            ) : rebillableCharges.length === 0 ? (
+              <p className="py-6 text-center text-[13px] text-muted-foreground">
+                Aucune charge payée refacturable disponible — marquez des charges comme rebillables
+                et payées dans le module Charges.
+              </p>
+            ) : (
+              <div
+                className="max-h-56 space-y-0.5 overflow-y-auto rounded-[10px] border p-1.5"
+                role="group"
+                aria-label="Charges refacturables"
+              >
+                {rebillableCharges.map((c) => (
+                  <label
+                    key={c.id}
+                    className="flex items-center gap-2.5 rounded-md px-2 py-1.5 text-[12.5px] transition-colors hover:bg-secondary/40"
+                  >
+                    <Checkbox
+                      checked={chargeIds.has(c.id)}
+                      onCheckedChange={() => toggleCharge(c.id)}
+                      aria-label={`Sélectionner la charge ${c.label}`}
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-medium">{c.label}</span>
+                      <span className="block truncate text-[11.5px] text-muted-foreground">
+                        {c.propertyName ?? "—"} · {fmtDate(c.date)}
+                      </span>
+                    </span>
+                    <Money value={c.amount} currency={c.currency} className="shrink-0" />
+                  </label>
+                ))}
+              </div>
+            )}
+            <p className="text-[12px] text-muted-foreground">
+              Une ligne par charge sera portée sur la facture ; le client est déduit du bail actif du
+              bien concerné.
             </p>
           </div>
-          <div className="max-h-56 space-y-2 overflow-y-auto pr-1">
-            {lines.map((l, idx) => (
-              <div key={idx} className="grid grid-cols-[1fr_64px_110px_28px] items-center gap-2">
-                <input
-                  value={l.label}
-                  onChange={(e) =>
-                    setLines((arr) => arr.map((x, i) => (i === idx ? { ...x, label: e.target.value } : x)))
-                  }
-                  placeholder="Désignation"
-                  className={cn(inputCls, "h-8 text-[12.5px]")}
-                  aria-label={`Libellé ligne ${idx + 1}`}
-                />
-                <input
-                  value={l.qty}
-                  onChange={(e) =>
-                    setLines((arr) => arr.map((x, i) => (i === idx ? { ...x, qty: e.target.value } : x)))
-                  }
-                  inputMode="decimal"
-                  placeholder="Qté"
-                  className={cn(inputCls, "h-8 px-2 text-center text-[12.5px]")}
-                  aria-label={`Quantité ligne ${idx + 1}`}
-                />
-                <input
-                  value={l.unitPrice}
-                  onChange={(e) =>
-                    setLines((arr) => arr.map((x, i) => (i === idx ? { ...x, unitPrice: e.target.value } : x)))
-                  }
-                  inputMode="decimal"
-                  placeholder="Prix unitaire"
-                  className={cn(inputCls, "h-8 text-right text-[12.5px]")}
-                  aria-label={`Prix unitaire ligne ${idx + 1}`}
-                />
-                <button
-                  onClick={() => setLines((arr) => (arr.length > 1 ? arr.filter((_, i) => i !== idx) : arr))}
-                  className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-destructive"
-                  aria-label={`Supprimer ligne ${idx + 1}`}
-                  type="button"
-                >
-                  ×
-                </button>
+        ) : (
+          <>
+            <Field label="Client (facultatif)">
+              <input
+                value={clientName}
+                onChange={(e) => setClientName(e.target.value)}
+                placeholder="Nom du client ou du locataire"
+                className={inputCls}
+              />
+            </Field>
+
+            <div className="space-y-2">
+              <div className="flex items-baseline justify-between">
+                <p className="text-[13px] font-medium">Lignes</p>
+                <p className="tnum text-[12.5px] text-muted-foreground">
+                  Sous-total : <span className="font-medium text-foreground">{fmtMoney(subtotal)}</span>
+                </p>
               </div>
-            ))}
-          </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setLines((arr) => [...arr, { label: "", qty: "1", unitPrice: "" }])}
-          >
-            <Plus className="size-3.5" /> Ajouter une ligne
-          </Button>
-        </div>
+              <div className="max-h-56 space-y-2 overflow-y-auto pr-1">
+                {lines.map((l, idx) => (
+                  <div key={idx} className="grid grid-cols-[1fr_64px_110px_28px] items-center gap-2">
+                    <input
+                      value={l.label}
+                      onChange={(e) =>
+                        setLines((arr) => arr.map((x, i) => (i === idx ? { ...x, label: e.target.value } : x)))
+                      }
+                      placeholder="Désignation"
+                      className={cn(inputCls, "h-8 text-[12.5px]")}
+                      aria-label={`Libellé ligne ${idx + 1}`}
+                    />
+                    <input
+                      value={l.qty}
+                      onChange={(e) =>
+                        setLines((arr) => arr.map((x, i) => (i === idx ? { ...x, qty: e.target.value } : x)))
+                      }
+                      inputMode="decimal"
+                      placeholder="Qté"
+                      className={cn(inputCls, "h-8 px-2 text-center text-[12.5px]")}
+                      aria-label={`Quantité ligne ${idx + 1}`}
+                    />
+                    <input
+                      value={l.unitPrice}
+                      onChange={(e) =>
+                        setLines((arr) => arr.map((x, i) => (i === idx ? { ...x, unitPrice: e.target.value } : x)))
+                      }
+                      inputMode="decimal"
+                      placeholder="Prix unitaire"
+                      className={cn(inputCls, "h-8 text-right text-[12.5px]")}
+                      aria-label={`Prix unitaire ligne ${idx + 1}`}
+                    />
+                    <button
+                      onClick={() => setLines((arr) => (arr.length > 1 ? arr.filter((_, i) => i !== idx) : arr))}
+                      className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-destructive"
+                      aria-label={`Supprimer ligne ${idx + 1}`}
+                      type="button"
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setLines((arr) => [...arr, { label: "", qty: "1", unitPrice: "" }])}
+              >
+                <Plus className="size-3.5" /> Ajouter une ligne
+              </Button>
+            </div>
+          </>
+        )}
 
         <Field label="Notes (facultatif)">
           <textarea
@@ -408,8 +578,8 @@ function NewInvoiceDialog({
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
             Annuler
           </Button>
-          <Button onClick={submit} disabled={busy}>
-            {busy ? "Création…" : "Créer le document"}
+          <Button onClick={submit} disabled={busy || (isCharges && chargeIds.size === 0)}>
+            {busy ? "Création…" : isCharges ? "Émettre la facture de charges" : "Créer le document"}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -430,6 +600,7 @@ function InvoiceDocumentDialog({
   onClose: () => void;
   onStatusChanged: () => void;
 }) {
+  const canWrite = useCanWrite();
   const [busy, setBusy] = React.useState(false);
 
   const setStatus = async (status: string) => {
@@ -481,12 +652,12 @@ function InvoiceDocumentDialog({
 
             <div className="mt-5 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
-                {canMarkPaid && (
+                {canWrite && canMarkPaid && (
                   <Button size="sm" disabled={busy} onClick={() => setStatus("PAID")}>
                     Marquer payée
                   </Button>
                 )}
-                {canCancel && (
+                {canWrite && canCancel && (
                   <Button size="sm" variant="outline" disabled={busy} onClick={() => setStatus("CANCELLED")}>
                     Annuler le document
                   </Button>

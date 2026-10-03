@@ -6,9 +6,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { apiGet, apiDelete, apiPatch } from "@/lib/client";
 import { useApp } from "@/lib/store";
-import { PageHeader, KpiCard, SectionCard, Money, StatusBadge, EmptyState, ProgressLux, Gauge, inputCls } from "@/components/app/ui/bits";
+import { PageHeader, KpiCard, SectionCard, Money, StatusBadge, EmptyState, ProgressLux, Gauge, inputCls, useCanWrite } from "@/components/app/ui/bits";
 import { DataTable, type Column } from "@/components/app/ui/data-table";
 import { CostDialog, ChargeDialog, DocDialog, SaleDialog, BulkUnitsDialog } from "./property-dialogs";
+import { PhotoGallery } from "./photo-gallery";
 import {
   PROPERTY_STATUS, PROPERTY_STATUS_TONE, PROPERTY_PURPOSE, PROPERTY_TYPES,
   COST_CATEGORIES, CHARGE_CATEGORIES, CHARGE_FREQUENCIES, DOC_CATEGORIES,
@@ -46,14 +47,14 @@ interface Detail {
     activeLease?: { leaseId: string; tenantName: string; rentAmount: number; endDate: string } | null;
   };
   children: Unit[];
-  docs: { id: string; name: string; category: string; docDate?: string | null; expiryDate?: string | null; hasFile?: boolean; comment?: string | null; tags?: string | null }[];
+  docs: { id: string; name: string; category: string; docDate?: string | null; expiryDate?: string | null; hasFile?: boolean; comment?: string | null; tags?: string | null; createdAt?: string | null }[];
   costs: { id: string; category: string; label: string; amount: number; date: string; vendor?: string | null }[];
   charges: { id: string; category: string; label: string; amount: number; frequency: string; date: string; paidBy: string; status: string; supplier?: string | null }[];
   leases: { id: string; propertyName: string; tenantName: string; startDate: string; endDate: string; rentAmount: number; status: string; dueDay: number; deposit: number; lateCount?: number }[];
   dues: { id: string; dueDate: string; amount: number; paidAmount: number; status: string; leaseId: string }[];
   payments: { id: string; tenantName?: string | null; amount: number; method: string; date: string; invoiceNumber?: string | null }[];
   invoices: { id: string; number: string; date: string; total: number; status: string; type: string }[];
-  sale: { id: string; buyerName: string; salePrice: number; saleDate: string; fees: number; status: string; capitalGain: number | null; capitalGainPct: number | null; listPrice?: number | null } | null;
+  sale: { id: string; buyerName: string; salePrice: number; saleDate: string; fees: number; status: string; capitalGain: number | null; capitalGainPct: number | null; listPrice?: number | null; paymentMode?: string | null } | null;
   txs: { id: string; type: string; category: string; label: string; amount: number; date: string; accountName?: string | null }[];
   metricsDetail: { gainLines: { label: string; amount: number; kind: string }[] };
 }
@@ -71,6 +72,7 @@ const TABS = [
 ] as const;
 
 export function PropertyDetailPage({ id, onBack }: { id: string; onBack: () => void }) {
+  const canWrite = useCanWrite();
   const qc = useQueryClient();
   const setView = useApp((s) => s.setView);
   const openCreate = useApp((s) => s.openCreate);
@@ -90,6 +92,19 @@ export function PropertyDetailPage({ id, onBack }: { id: string; onBack: () => v
   async function refresh() {
     await qc.invalidateQueries({ queryKey: ["property", id] });
     await qc.invalidateQueries({ queryKey: ["properties"] });
+  }
+
+  // Photo principale depuis la galerie : PATCH du bien puis invalidation des vues concernées
+  async function setMainPhoto(dataUrl: string) {
+    try {
+      await apiPatch(`/api/properties/${id}`, { photoUrl: dataUrl });
+      toast.success("Photo principale mise à jour");
+      await qc.invalidateQueries({ queryKey: ["property", id] });
+      await qc.invalidateQueries({ queryKey: ["photos", id] });
+      await qc.invalidateQueries({ queryKey: ["properties"] });
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Mise à jour impossible");
+    }
   }
 
   if (isLoading || !data) {
@@ -208,9 +223,11 @@ export function PropertyDetailPage({ id, onBack }: { id: string; onBack: () => v
               title="Grille des étages et unités"
               subtitle={`${m.rentedUnits}/${m.unitCount} unités louées — ${fmtPct(m.occupancyRate, 0)} d'occupation · manque à gagner ${fmtMoneyShort(m.vacancyLossMonthly)}/mois`}
               actions={
-                <Button variant="outline" size="sm" onClick={() => setBulkOpen(true)}>
-                  <Plus className="size-3.5" /> Création en masse
-                </Button>
+                canWrite ? (
+                  <Button variant="outline" size="sm" onClick={() => setBulkOpen(true)}>
+                    <Plus className="size-3.5" /> Création en masse
+                  </Button>
+                ) : undefined
               }
             >
               <FloorGrid units={data.children} onOpen={(uid) => setView("properties", { propertyId: uid })} />
@@ -245,6 +262,12 @@ export function PropertyDetailPage({ id, onBack }: { id: string; onBack: () => v
               )}
             </SectionCard>
           </div>
+          <PhotoGallery
+            propertyId={id}
+            canWrite={canWrite}
+            mainPhotoUrl={p.photoUrl ?? null}
+            onSetMain={setMainPhoto}
+          />
         </div>
       )}
 
@@ -254,9 +277,11 @@ export function PropertyDetailPage({ id, onBack }: { id: string; onBack: () => v
           title="Documents"
           subtitle="Dépôt optionnel — jamais bloquant"
           actions={
-            <Button size="sm" variant="outline" onClick={() => setDocOpen(true)}>
-              <Upload className="size-3.5" /> Déposer
-            </Button>
+            canWrite ? (
+              <Button size="sm" variant="outline" onClick={() => setDocOpen(true)}>
+                <Upload className="size-3.5" /> Déposer
+              </Button>
+            ) : undefined
           }
         >
           {docDialog}
@@ -317,9 +342,11 @@ export function PropertyDetailPage({ id, onBack }: { id: string; onBack: () => v
           title="Coûts d'acquisition et de construction"
           subtitle={`Coût de revient total : ${fmtMoney(m.costsTotal)}`}
           actions={
-            <Button size="sm" variant="outline" onClick={() => setCostOpen(true)}>
-              <Plus className="size-3.5" /> Ajouter un coût
-            </Button>
+            canWrite ? (
+              <Button size="sm" variant="outline" onClick={() => setCostOpen(true)}>
+                <Plus className="size-3.5" /> Ajouter un coût
+              </Button>
+            ) : undefined
           }
         >
           {costDialog}
@@ -364,9 +391,11 @@ export function PropertyDetailPage({ id, onBack }: { id: string; onBack: () => v
           title="Charges d'exploitation"
           subtitle={`Cumul : ${fmtMoney(m.chargesTotal)} · 12 derniers mois : ${fmtMoney(m.charges12m)}`}
           actions={
-            <Button size="sm" variant="outline" onClick={() => setChargeOpen(true)}>
-              <Plus className="size-3.5" /> Ajouter une charge
-            </Button>
+            canWrite ? (
+              <Button size="sm" variant="outline" onClick={() => setChargeOpen(true)}>
+                <Plus className="size-3.5" /> Ajouter une charge
+              </Button>
+            ) : undefined
           }
         >
           {chargeDialog}
@@ -484,9 +513,11 @@ export function PropertyDetailPage({ id, onBack }: { id: string; onBack: () => v
               : "Mise en vente ou vente réalisée"
           }
           actions={
-            <Button size="sm" variant="outline" onClick={() => setSaleOpen(true)}>
-              {data.sale ? "Modifier" : "Enregistrer"}
-            </Button>
+            canWrite ? (
+              <Button size="sm" variant="outline" onClick={() => setSaleOpen(true)}>
+                {data.sale ? "Modifier" : "Enregistrer"}
+              </Button>
+            ) : undefined
           }
         >
           {saleDialog}
@@ -589,6 +620,7 @@ export function PropertyDetailPage({ id, onBack }: { id: string; onBack: () => v
       {tab === "history" && <HistoryPanel data={data} />}
 
       {/* Actions rapides flottantes */}
+      {canWrite && (
       <div className="flex flex-wrap gap-2">
         <Button variant="outline" size="sm" onClick={() => setCostOpen(true)}><Wallet className="size-3.5" /> Coût</Button>
         <Button variant="outline" size="sm" onClick={() => setChargeOpen(true)}><Receipt className="size-3.5" /> Charge</Button>
@@ -614,6 +646,7 @@ export function PropertyDetailPage({ id, onBack }: { id: string; onBack: () => v
           <Trash2 className="size-3.5" /> Supprimer le bien
         </Button>
       </div>
+      )}
     </div>
   );
 }
@@ -727,7 +760,7 @@ function SalePanel({
           tone={sale.status === "SOLD" ? (sale.capitalGain ?? 0) >= 0 ? "in" : "out" : undefined}
         />
         <KpiCard label="Prix de vente" value={<Money value={sale.salePrice} short />} hint={sale.buyerName} />
-        <KpiCard label="Loyers encaissés (à part)" value={<Money value={rentsTotal} short tone="in" />} hint="Présentés séparément de la plus-value" />
+        <KpiCard label="Loyers encaissés (à part)" value={<Money value={rentsTotal} short colored />} hint="Présentés séparément de la plus-value" />
       </div>
 
       <div className="overflow-hidden rounded-[10px] border">
@@ -746,14 +779,6 @@ function SalePanel({
                 </td>
               </tr>
             ))}
-            {sale.fees > 0 && (
-              <tr>
-                <td className="px-4 py-2.5">Frais de vente</td>
-                <td className="px-4 py-2.5 text-right tnum text-destructive">
-                  − <Money value={sale.fees} />
-                </td>
-              </tr>
-            )}
             <tr className="bg-secondary/60 font-medium">
               <td className="px-4 py-3">
                 {sale.status === "SOLD" ? "Plus-value" : "Coût total de détention"}
@@ -780,7 +805,7 @@ function HistoryPanel({ data }: { data: Detail }) {
     ...data.charges.map((c) => ({ date: new Date(c.date), label: "Charge", detail: c.label, kind: "charge", amount: c.amount })),
     ...data.leases.map((l) => ({ date: new Date(l.startDate), label: "Bail", detail: `${l.tenantName} — ${fmtMoney(l.rentAmount)}/mois`, kind: "lease" })),
     ...data.payments.map((p) => ({ date: new Date(p.date), label: "Encaissement", detail: `${p.tenantName ?? ""} · ${PAYMENT_METHODS[p.method] ?? p.method}`, kind: "payment", amount: p.amount })),
-    ...data.docs.map((d) => ({ date: new Date(d.createdAt), label: "Document", detail: d.name, kind: "doc" })),
+    ...data.docs.map((d) => ({ date: new Date(d.createdAt ?? ""), label: "Document", detail: d.name, kind: "doc" })),
   ];
   if (data.sale) {
     events.push({ date: new Date(data.sale.saleDate), label: "Vente", detail: `${data.sale.buyerName} — ${fmtMoney(data.sale.salePrice)}`, kind: "sale", amount: data.sale.salePrice });

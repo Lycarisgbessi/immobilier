@@ -1,17 +1,44 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { getAgencyId } from "@/lib/agency";
+import { getAgencyId, getScope } from "@/lib/agency";
+import { getSessionUser, isAdmin, isStaff } from "@/lib/auth";
+import { writeAudit } from "@/lib/audit";
+import { runTemporalSync } from "@/lib/schedule";
 import { computeAllMetrics, toPublicMetrics } from "@/lib/calc";
 import type { InvoiceTax, InvoiceLine } from "@/lib/types";
 
 type Params = { params: Promise<{ id: string }> };
 
+async function requireStaff(): Promise<NextResponse | null> {
+  const user = await getSessionUser();
+  if (!user) return NextResponse.json({ error: "Session requise" }, { status: 401 });
+  if (!isStaff(user.role)) {
+    return NextResponse.json({ error: "Action réservée au personnel" }, { status: 403 });
+  }
+  return null;
+}
+
+async function requireAdmin(): Promise<NextResponse | null> {
+  const user = await getSessionUser();
+  if (!user) return NextResponse.json({ error: "Session requise" }, { status: 401 });
+  if (!isAdmin(user.role)) {
+    return NextResponse.json({ error: "Action réservée aux administrateurs" }, { status: 403 });
+  }
+  return null;
+}
+
 export async function GET(_req: NextRequest, { params }: Params) {
   try {
     const { id } = await params;
-    const agencyId = await getAgencyId();
+    const { agencyId, ownerId } = await getScope();
+    // Moteur temporel : statuts et échéanciers à jour avant lecture
+    await runTemporalSync(agencyId);
     const p = await db.property.findFirst({ where: { id, agencyId }, include: { owner: true } });
     if (!p) return NextResponse.json({ error: "Bien introuvable" }, { status: 404 });
+    // Cloisonnement propriétaire : un bien hors périmètre est invisible (404)
+    if (ownerId && p.ownerId !== ownerId) {
+      return NextResponse.json({ error: "Bien introuvable" }, { status: 404 });
+    }
 
     const [childrenRaw, docs, costs, charges, leasesRaw, paymentsRaw, invoicesRaw, sale, txs, bundle] =
       await Promise.all([
@@ -27,7 +54,10 @@ export async function GET(_req: NextRequest, { params }: Params) {
         db.payment.findMany({
           where: { propertyId: id, agencyId },
           orderBy: { date: "desc" },
-          include: { lease: { include: { tenant: true } } },
+          include: {
+            lease: { include: { tenant: true } },
+            invoice: { select: { number: true } },
+          },
         }),
         db.invoice.findMany({ where: { propertyId: id, agencyId }, orderBy: { date: "desc" } }),
         db.sale.findFirst({ where: { propertyId: id, agencyId } }),
@@ -52,7 +82,7 @@ export async function GET(_req: NextRequest, { params }: Params) {
     for (const [cat, amount] of costsByCat) {
       gainLines.push({ label: cat, amount, kind: "out" });
     }
-    gainLines.push({ label: "Charges d'exploitation cumulées", amount: m.chargesTotal, kind: "out" });
+    gainLines.push({ label: "Charges d'exploitation payées", amount: m.chargesTotal, kind: "out" });
     if (sale) {
       gainLines.push({ label: "Prix de vente", amount: sale.salePrice, kind: "in" });
       if (sale.fees) gainLines.push({ label: "Frais de vente", amount: sale.fees, kind: "out" });
@@ -91,7 +121,7 @@ export async function GET(_req: NextRequest, { params }: Params) {
       charges,
       leases: leasesRaw.map((l) => ({
         id: l.id, propertyId: l.propertyId, propertyName: p.name, tenantId: l.tenantId,
-        tenantName: l.tenant?.name ?? "—", startDate: l.startDate, endDate: l.endDate,
+        tenantName: l.tenant?.name ?? "—", startDate: l.startDate.toISOString(), endDate: l.endDate.toISOString(),
         renewal: l.renewal, rentAmount: l.rentAmount, chargesAmount: l.chargesAmount,
         currency: l.currency, frequency: l.frequency, dueDay: l.dueDay, deposit: l.deposit,
         advance: l.advance, chargesIncluded: l.chargesIncluded, clauses: l.clauses,
@@ -105,7 +135,8 @@ export async function GET(_req: NextRequest, { params }: Params) {
         id: pay.id, leaseId: pay.leaseId, dueId: pay.dueId, propertyId: pay.propertyId,
         propertyName: p.name, tenantName: pay.lease?.tenant?.name ?? null,
         amount: pay.amount, currency: pay.currency, method: pay.method,
-        reference: pay.reference, date: pay.date, notes: pay.notes, invoiceNumber: pay.invoiceId ?? null,
+        reference: pay.reference, date: pay.date.toISOString(), notes: pay.notes,
+        invoiceNumber: pay.invoice?.number ?? null,
       })),
       invoices: invoicesRaw.map((inv) => ({
         id: inv.id, number: inv.number, type: inv.type, leaseId: inv.leaseId,
@@ -144,20 +175,52 @@ export async function GET(_req: NextRequest, { params }: Params) {
 
 export async function PATCH(req: NextRequest, { params }: Params) {
   try {
+    const guard = await requireStaff();
+    if (guard) return guard;
+
     const { id } = await params;
     const agencyId = await getAgencyId();
     const body = await req.json();
     const data: Record<string, unknown> = {};
-    const fields = [
-      "name", "reference", "type", "customType", "address", "city", "description",
-      "photoUrl", "purpose", "status", "acquisitionMode", "ownerId",
+    // Champs texte non nullables en base : jamais null, seulement une valeur non vide
+    const stringFields = [
+      "name", "type", "purpose", "status",
     ];
-    for (const f of fields) if (body[f] !== undefined) data[f] = body[f] || null;
+    for (const f of stringFields) {
+      if (body[f] !== undefined && body[f] !== null && String(body[f]).trim() !== "") data[f] = body[f];
+    }
+    const nullableFields = [
+      "reference", "customType", "address", "city", "description", "photoUrl",
+      "acquisitionMode", "ownerId",
+    ];
+    for (const f of nullableFields) {
+      if (body[f] !== undefined) data[f] = body[f] || null;
+    }
     for (const f of ["areaSqm", "rooms", "gpsLat", "gpsLng", "targetRent", "currentValue"]) {
-      if (body[f] !== undefined) data[f] = body[f] === null || body[f] === "" ? null : Number(body[f]);
+      if (body[f] !== undefined) {
+        if (body[f] === null || body[f] === "") {
+          data[f] = null;
+        } else {
+          const n = Number(body[f]);
+          if (!Number.isFinite(n)) {
+            return NextResponse.json({ error: `Valeur numérique invalide : ${f}` }, { status: 400 });
+          }
+          data[f] = n;
+        }
+      }
+    }
+    if (Object.keys(data).length === 0) {
+      return NextResponse.json({ ok: true });
     }
     const updated = await db.property.updateMany({ where: { id, agencyId }, data: data as never });
     if (updated.count === 0) return NextResponse.json({ error: "Bien introuvable" }, { status: 404 });
+    await writeAudit(db, {
+      action: "UPDATE",
+      entity: "Property",
+      entityId: id,
+      label: String(data.name ?? "Bien"),
+      details: { fields: Object.keys(data) },
+    });
     return NextResponse.json({ ok: true });
   } catch (e) {
     console.error(e);
@@ -167,6 +230,9 @@ export async function PATCH(req: NextRequest, { params }: Params) {
 
 export async function DELETE(_req: NextRequest, { params }: Params) {
   try {
+    const guard = await requireAdmin();
+    if (guard) return guard;
+
     const { id } = await params;
     const agencyId = await getAgencyId();
     const p = await db.property.findFirst({ where: { id, agencyId } });
@@ -181,18 +247,40 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
     const leases = await db.lease.findMany({ where: { propertyId: id }, select: { id: true } });
     const leaseIds = leases.map((l) => l.id);
     await db.$transaction(async (tx) => {
+      // Ordre respectant les clés étrangères : factures (→ paymentId) avant paiements,
+      // paiements (→ dueId, invoiceId) avant échéances et baux.
+      await tx.invoice.deleteMany({ where: { propertyId: id } });
       if (leaseIds.length) {
         await tx.payment.deleteMany({ where: { leaseId: { in: leaseIds } } });
         await tx.due.deleteMany({ where: { leaseId: { in: leaseIds } } });
         await tx.lease.deleteMany({ where: { id: { in: leaseIds } } });
       }
-      await tx.invoice.deleteMany({ where: { propertyId: id } });
+      // Les mouvements supprimés avec le bien sont déduits du solde de leur compte
+      // (invariant : solde d'un compte = somme de ses mouvements).
+      const removedTxs = await tx.tx.findMany({ where: { propertyId: id, accountId: { not: null } } });
+      const deltas = new Map<string, number>();
+      for (const t of removedTxs) {
+        if (!t.accountId) continue;
+        deltas.set(t.accountId, (deltas.get(t.accountId) ?? 0) + (t.type === "IN" ? -t.amount : t.amount));
+      }
+      for (const [accountId, delta] of deltas) {
+        await tx.account.update({ where: { id: accountId }, data: { balance: { increment: delta } } });
+      }
       await tx.tx.deleteMany({ where: { propertyId: id } });
+      await tx.saleInstallment.deleteMany({ where: { sale: { propertyId: id } } });
       await tx.sale.deleteMany({ where: { propertyId: id } });
+      await tx.incident.deleteMany({ where: { propertyId: id } });
       await tx.charge.deleteMany({ where: { propertyId: id } });
       await tx.cost.deleteMany({ where: { propertyId: id } });
       await tx.doc.deleteMany({ where: { propertyId: id } });
+      await tx.propertyPhoto.deleteMany({ where: { propertyId: id } });
       await tx.property.delete({ where: { id } });
+    });
+    await writeAudit(db, {
+      action: "DELETE",
+      entity: "Property",
+      entityId: id,
+      label: p.name,
     });
     return NextResponse.json({ ok: true });
   } catch (e) {

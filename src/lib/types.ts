@@ -12,6 +12,8 @@ export interface Agency {
   legalMentions?: string | null;
   invoicePrefix: string;
   receiptPrefix: string;
+  /** Verrouillage de période : aucune écriture financière antérieure à cette date (ISO) */
+  lockedUntil?: string | null;
 }
 
 export interface SessionUser {
@@ -19,6 +21,12 @@ export interface SessionUser {
   name: string;
   email: string;
   role: string;
+  /** Compte propriétaire cloisonné : entité Owner reliée (non null → périmètre restreint) */
+  ownerId?: string | null;
+  /** Habilitations d'administration (SUPERADMIN/ADMIN) */
+  isAdmin?: boolean;
+  /** Personnel de l'agence (tout sauf OWNER) — accès aux vues opérationnelles */
+  isStaff?: boolean;
 }
 
 export interface Owner {
@@ -333,6 +341,7 @@ export interface DashboardData {
     rentsMonth: number;
     rentsYear: number;
     chargesMonth: number;
+    chargesYear: number;
     netResultMonth: number;
     netResultYear: number;
     occupancyRate: number | null;
@@ -365,6 +374,30 @@ export interface AlertItem {
   detail: string;
   date?: string | null;
   link?: { view: string; id?: string } | null;
+}
+
+/** Entrée du journal d'audit — GET /api/audit */
+export interface AuditLogItem {
+  id: string;
+  at: string;
+  userName?: string | null;
+  action: string;
+  entity: string;
+  entityId?: string | null;
+  label?: string | null;
+  details?: string | null;
+}
+
+/** Utilisateur de l'agence — GET /api/users (réservé admin) */
+export interface UserAdminItem {
+  id: string;
+  name: string;
+  email: string;
+  role: string;
+  active: boolean;
+  ownerId?: string | null;
+  ownerName?: string | null;
+  createdAt: string;
 }
 
 export interface AiAction {

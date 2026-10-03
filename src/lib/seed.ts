@@ -1,7 +1,9 @@
 // Jeu de données de démonstration — agence immobilière à Conakry (GNF)
 // Exécuté automatiquement au premier appel si la base est vide (idempotent).
 import { db } from "@/lib/db";
+import { hashPassword } from "@/lib/auth";
 import { nextInvoiceNumber, monthLabelFr } from "@/lib/invoice";
+import type { Property, Tenant } from "@prisma/client";
 
 const DAY = 86400000;
 const M = (n: number, day = 1) => {
@@ -36,12 +38,14 @@ export async function ensureSeed(): Promise<void> {
   });
   const agencyId = agency.id;
 
+  // Mot de passe stocké HASHÉ (scrypt) — jamais en clair
   await db.user.createMany({
     data: [
-      { agencyId, name: "Aïssatou Diallo", email: "admin@kagna.gn", role: "ADMIN" },
-      { agencyId, name: "Mamadou Camara", email: "gestion@kagna.gn", role: "MANAGER" },
-      { agencyId, name: "Fatoumata Barry", email: "compta@kagna.gn", role: "ACCOUNTANT" },
-      { agencyId, name: "Ousmane Keïta", email: "proprietaire@kagna.gn", role: "OWNER" },
+      { agencyId, name: "Directeur Général", email: "superadmin@kagna.gn", role: "SUPERADMIN", password: hashPassword("demo2026") },
+      { agencyId, name: "Aïssatou Diallo", email: "admin@kagna.gn", role: "ADMIN", password: hashPassword("demo2026") },
+      { agencyId, name: "Mamadou Camara", email: "gestion@kagna.gn", role: "MANAGER", password: hashPassword("demo2026") },
+      { agencyId, name: "Fatoumata Barry", email: "compta@kagna.gn", role: "ACCOUNTANT", password: hashPassword("demo2026") },
+      { agencyId, name: "Ousmane Keïta", email: "proprietaire@kagna.gn", role: "OWNER", password: hashPassword("demo2026") },
     ],
   });
 
@@ -92,6 +96,14 @@ export async function ensureSeed(): Promise<void> {
       },
     }),
   ]);
+
+  // Lien utilisateur de rôle OWNER ↔ entité Owner (cloisonnement du périmètre de lecture) :
+  // l'utilisateur proprietaire@kagna.gn (« Ousmane Keïta ») est relié au propriétaire du même nom
+  // (même nom, même email — correspondance non ambiguë) : Villa Kipé et Terrain Sonfonia.
+  await db.user.update({
+    where: { email: "proprietaire@kagna.gn" },
+    data: { ownerId: oKeita.id },
+  });
 
   // ————— Biens —————
   const immeuble = await db.property.create({
@@ -160,7 +172,7 @@ export async function ensureSeed(): Promise<void> {
   // ————— Unités de l'immeuble (4 niveaux × 2) —————
   const unitNames = ["1A", "1B", "2A", "2B", "3A", "3B", "4A", "4B"];
   const unitTargets = [3800000, 3500000, 4000000, 3800000, 4200000, 4500000, 4600000, 4600000];
-  const units = [];
+  const units: Property[] = [];
   for (let i = 0; i < 8; i++) {
     const level = Math.floor(i / 2) + 1;
     const u = await db.property.create({
@@ -188,7 +200,7 @@ export async function ensureSeed(): Promise<void> {
     { name: "Cellcom Guinée SA", type: "COMPANY", phone: "+224 622 70 80 90", email: "immobilier@cellcom.gn", employer: "—", idNumber: "RCCM GN-KAL-2011-B-0099" },
     { name: "Mamadou Lamine Sy", type: "INDIVIDUAL", phone: "+224 621 80 90 10", email: "ml.sy@example.gn", profession: "Enseignant", employer: "Lycée Katiroy" },
   ];
-  const tenants = [];
+  const tenants: Tenant[] = [];
   for (const t of tenantsData) {
     tenants.push(await db.tenant.create({ data: { agencyId, ...t, address: "Conakry" } }));
   }
@@ -198,6 +210,7 @@ export async function ensureSeed(): Promise<void> {
     unitIdx: number; tenantIdx: number; rent: number; startMonthsAgo: number;
     durationMonths: number; status?: string; dueDay?: number;
     lateDues?: number[]; partialDue?: number; method?: string;
+    propertyId?: string;
   }
   const leaseSpecs: LeaseSpec[] = [
     { unitIdx: 0, tenantIdx: 0, rent: 3800000, startMonthsAgo: 10, durationMonths: 24, dueDay: 5, lateDues: [] },
@@ -369,13 +382,16 @@ export async function ensureSeed(): Promise<void> {
           supplier: s.supplier, budget: s.months.length > 1 ? s.amount : null,
         },
       });
-      await db.tx.create({
-        data: {
-          agencyId, propertyId: s.propertyId, accountId: caisse.id, type: "OUT",
-          category: s.category, label: s.label, amount: s.amount, currency: "GNF",
-          date: M(m, 5), refType: "CHARGE", notes: status === "TO_PAY" ? "À régler" : null,
-        },
-      });
+      // Sortie de trésorerie uniquement pour les charges réellement payées
+      if (status === "PAID") {
+        await db.tx.create({
+          data: {
+            agencyId, propertyId: s.propertyId, accountId: caisse.id, type: "OUT",
+            category: s.category, label: s.label, amount: s.amount, currency: "GNF",
+            date: M(m, 5), refType: "CHARGE",
+          },
+        });
+      }
     }
   }
 

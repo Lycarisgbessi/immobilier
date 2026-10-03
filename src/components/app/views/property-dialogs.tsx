@@ -12,7 +12,7 @@ import {
   DOC_CATEGORIES, PAYMENT_METHODS, PROPERTY_TYPES,
 } from "@/lib/constants";
 import { toInputDate } from "@/lib/format";
-import { Upload } from "lucide-react";
+import { Upload, Landmark } from "lucide-react";
 
 const MAX_INLINE = 1_100_000;
 
@@ -24,6 +24,7 @@ export function CostDialog({
   const [form, setForm] = React.useState({
     category: "PURCHASE", label: "", amount: "", date: toInputDate(new Date()), vendor: "", notes: "",
   });
+  const [recordTx, setRecordTx] = React.useState(false);
   const set = (k: string, v: string) => setForm((f) => ({ ...f, [k]: v }));
   const [busy, setBusy] = React.useState(false);
 
@@ -34,11 +35,12 @@ export function CostDialog({
     }
     setBusy(true);
     try {
-      await apiPost("/api/costs", { ...form, amount: Number(form.amount), propertyId });
-      toast.success("Coût enregistré");
+      await apiPost("/api/costs", { ...form, amount: Number(form.amount), propertyId, recordTx });
+      toast.success(recordTx ? "Coût enregistré — sortie de trésorerie créée" : "Coût enregistré (coût capitalisé)");
       onSaved();
       onClose();
       setForm({ category: "PURCHASE", label: "", amount: "", date: toInputDate(new Date()), vendor: "", notes: "" });
+      setRecordTx(false);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Erreur");
     } finally {
@@ -73,6 +75,22 @@ export function CostDialog({
           <Field label="Vendeur / fournisseur" optional className="col-span-2">
             <input value={form.vendor} onChange={(e) => set("vendor", e.target.value)} className={inputCls} />
           </Field>
+          <label className="col-span-2 flex cursor-pointer items-start gap-2.5 rounded-md border bg-secondary/40 p-3 text-[13px]">
+            <input
+              type="checkbox"
+              checked={recordTx}
+              onChange={(e) => setRecordTx(e.target.checked)}
+              className="mt-0.5 size-4 accent-[var(--primary)]"
+            />
+            <span>
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <Landmark className="size-3.5 text-primary" /> Impacte la trésorerie
+              </span>
+              <span className="mt-0.5 block text-[12px] text-muted-foreground">
+                Cochez si ce coût a été payé : une sortie apparaîtra dans les finances. Sinon, il reste un coût capitalisé (coût de revient uniquement).
+              </span>
+            </span>
+          </label>
         </div>
         <DialogFooter>
           <Button variant="ghost" onClick={onClose}>Annuler</Button>

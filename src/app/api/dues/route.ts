@@ -1,17 +1,25 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { getAgencyId } from "@/lib/agency";
+import { getAgencyId, getScope } from "@/lib/agency";
+import { runTemporalSync } from "@/lib/schedule";
 
 export async function GET(req: NextRequest) {
   try {
-    const agencyId = await getAgencyId();
+    const { agencyId, ownerId } = await getScope();
+    // Moteur temporel : les échéances passées UPCOMING basculent en LATE à la lecture
+    await runTemporalSync(agencyId);
     const sp = req.nextUrl.searchParams;
     const status = sp.get("status");
     const from = sp.get("from");
     const to = sp.get("to");
+    // Cloisonnement propriétaire : échéances limitées aux biens du propriétaire connecté
+    const of = ownerId
+      ? { property: { OR: [{ ownerId }, { parent: { ownerId } }] } }
+      : {};
     const dues = await db.due.findMany({
       where: {
         agencyId,
+        ...of,
         ...(status ? { status } : {}),
         ...(from || to
           ? {

@@ -1,0 +1,764 @@
+     1→     1→"use client";
+     2→     2→
+     3→     3→// ————— Paramètres — agence, utilisateurs, taxes, devises, comptes —————
+     4→     4→import * as React from "react";
+     5→     5→import { useQuery, useQueryClient } from "@tanstack/react-query";
+     6→     6→import { toast } from "sonner";
+     7→     7→import { apiGet, apiPost, apiPut, apiDelete } from "@/lib/client";
+     8→     8→import type { Agency, TaxItem, FxItem, AccountItem } from "@/lib/types";
+     9→     9→import { USER_ROLES, ACCOUNT_TYPES, label } from "@/lib/constants";
+    10→    10→import { fmtDate, fmtMoney } from "@/lib/format";
+    11→    11→import { PageHeader, SectionCard, Money, Field, inputCls, EmptyState } from "@/components/app/ui/bits";
+    12→    12→import { Button } from "@/components/ui/button";
+    13→    13→import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+    14→    14→import { Switch } from "@/components/ui/switch";
+    15→    15→import {
+    16→    16→  Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
+    17→    17→} from "@/components/ui/dialog";
+    18→    18→import { Building2, Landmark, Plus, Trash2, Users, Wallet, Percent, Coins } from "lucide-react";
+    19→    19→
+    20→    20→type SettingsUser = { id: string; name: string; email: string; role: string; active: boolean; createdAt: string };
+    21→    21→type SettingsData = {
+    22→    22→  agency: Agency;
+    23→    23→  taxes: TaxItem[];
+    24→    24→  fxRates: FxItem[];
+    25→    25→  accounts: AccountItem[];
+    26→    26→  users: SettingsUser[];
+    27→    27→};
+    28→    28→
+    29→    29→export function SettingsView() {
+    30→    30→  const { data, isLoading } = useQuery({
+    31→    31→    queryKey: ["settings"],
+    32→    32→    queryFn: () => apiGet<SettingsData>("/api/settings"),
+    33→    33→  });
+    34→    34→
+    35→    35→  return (
+    36→    36→    <div className="space-y-5">
+    37→    37→      <PageHeader
+    38→    38→        title="Paramètres"
+    39→    39→        subtitle="Identité de l'agence, utilisateurs et référentiels financiers"
+    40→    40→      />
+    41→    41→
+    42→    42→      <Tabs defaultValue="agency">
+    43→    43→        <TabsList className="h-9 w-full justify-start gap-1 overflow-x-auto rounded-md border bg-card p-1 sm:w-auto">
+    44→    44→          <TabsTrigger value="agency" className="gap-1.5 px-3 text-[12.5px]"><Building2 className="size-3.5" /> Agence</TabsTrigger>
+    45→    45→          <TabsTrigger value="users" className="gap-1.5 px-3 text-[12.5px]"><Users className="size-3.5" /> Utilisateurs</TabsTrigger>
+    46→    46→          <TabsTrigger value="taxes" className="gap-1.5 px-3 text-[12.5px]"><Percent className="size-3.5" /> Taxes</TabsTrigger>
+    47→    47→          <TabsTrigger value="fx" className="gap-1.5 px-3 text-[12.5px]"><Coins className="size-3.5" /> Devises</TabsTrigger>
+    48→    48→          <TabsTrigger value="accounts" className="gap-1.5 px-3 text-[12.5px]"><Wallet className="size-3.5" /> Comptes</TabsTrigger>
+    49→    49→        </TabsList>
+    50→    50→
+    51→    51→        <TabsContent value="agency" className="mt-4">
+    52→    52→          {isLoading ? (
+    53→    53→            <div className="lux-skeleton h-96 rounded-[14px] bg-secondary" />
+    54→    54→          ) : (
+    55→    55→            <AgencyTab agency={data?.agency} />
+    56→    56→          )}
+    57→    57→        </TabsContent>
+    58→    58→        <TabsContent value="users" className="mt-4">
+    59→    59→          <UsersTab users={data?.users ?? []} loading={isLoading} />
+    60→    60→        </TabsContent>
+    61→    61→        <TabsContent value="taxes" className="mt-4">
+    62→    62→          <TaxesTab taxes={data?.taxes ?? []} loading={isLoading} />
+    63→    63→        </TabsContent>
+    64→    64→        <TabsContent value="fx" className="mt-4">
+    65→    65→          <FxTab fxRates={data?.fxRates ?? []} loading={isLoading} />
+    66→    66→        </TabsContent>
+    67→    67→        <TabsContent value="accounts" className="mt-4">
+    68→    68→          <AccountsTab accounts={data?.accounts ?? []} loading={isLoading} />
+    69→    69→        </TabsContent>
+    70→    70→      </Tabs>
+    71→    71→    </div>
+    72→    72→  );
+    73→    73→}
+    74→    74→
+    75→    75→function useInvalidateSettings() {
+    76→    76→  const qc = useQueryClient();
+    77→    77→  return React.useCallback(() => {
+    78→    78→    qc.invalidateQueries({ queryKey: ["settings"] });
+    79→    79→    qc.invalidateQueries({ queryKey: ["bootstrap"] });
+    80→    80→  }, [qc]);
+    81→    81→}
+    82→    82→
+    83→    83→/* ————— Onglet Agence ————— */
+    84→    84→function AgencyTab({ agency }: { agency?: Agency }) {
+    85→    85→  const invalidate = useInvalidateSettings();
+    86→    86→  const [form, setForm] = React.useState({
+    87→    87→    name: "", monogram: "", accentColor: "#b08d57", address: "", phone: "",
+    88→    88→    email: "", legalMentions: "", invoicePrefix: "", receiptPrefix: "",
+    89→    89→  });
+    90→    90→  const [busy, setBusy] = React.useState(false);
+    91→    91→
+    92→    92→  React.useEffect(() => {
+    93→    93→    if (!agency) return;
+    94→    94→    setForm({
+    95→    95→      name: agency.name ?? "",
+    96→    96→      monogram: agency.monogram ?? "",
+    97→    97→      accentColor: agency.accentColor ?? "#b08d57",
+    98→    98→      address: agency.address ?? "",
+    99→    99→      phone: agency.phone ?? "",
+   100→   100→      email: agency.email ?? "",
+   101→   101→      legalMentions: agency.legalMentions ?? "",
+   102→   102→      invoicePrefix: agency.invoicePrefix ?? "",
+   103→   103→      receiptPrefix: agency.receiptPrefix ?? "",
+   104→   104→    });
+   105→   105→  }, [agency]);
+   106→   106→
+   107→   107→  const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+   108→   108→    setForm((f) => ({ ...f, [k]: e.target.value }));
+   109→   109→
+   110→   110→  const submit = async () => {
+   111→   111→    if (!form.name.trim()) {
+   112→   112→      toast.error("Le nom de l'agence est requis.");
+   113→   113→      return;
+   114→   114→    }
+   115→   115→    setBusy(true);
+   116→   116→    try {
+   117→   117→      await apiPut("/api/settings", {
+   118→   118→        name: form.name.trim(),
+   119→   119→        monogram: form.monogram.trim().toUpperCase().slice(0, 2),
+   120→   120→        accentColor: form.accentColor,
+   121→   121→        address: form.address.trim() || null,
+   122→   122→        phone: form.phone.trim() || null,
+   123→   123→        email: form.email.trim() || null,
+   124→   124→        legalMentions: form.legalMentions.trim() || null,
+   125→   125→        invoicePrefix: form.invoicePrefix.trim(),
+   126→   126→        receiptPrefix: form.receiptPrefix.trim(),
+   127→   127→      });
+   128→   128→      invalidate();
+   129→   129→      toast.success("Paramètres de l'agence enregistrés");
+   130→   130→    } catch (e) {
+   131→   131→      toast.error(e instanceof Error ? e.message : "Enregistrement impossible");
+   132→   132→    } finally {
+   133→   133→      setBusy(false);
+   134→   134→    }
+   135→   135→  };
+   136→   136→
+   137→   137→  return (
+   138→   138→    <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+   139→   139→      <SectionCard title="Identité de l'agence" subtitle="Ces informations apparaissent sur les factures et quittances" className="lg:col-span-2">
+   140→   140→        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+   141→   141→          <Field label="Nom de l'agence" required>
+   142→   142→            <input value={form.name} onChange={set("name")} className={inputCls} placeholder="Domaine Conakry" />
+   143→   143→          </Field>
+   144→   144→          <Field label="Monogramme" hint="Deux lettres affichées dans le logo carré">
+   145→   145→            <input
+   146→   146→              value={form.monogram}
+   147→   147→              onChange={(e) => setForm((f) => ({ ...f, monogram: e.target.value.toUpperCase().slice(0, 2) }))}
+   148→   148→              className={inputCls}
+   149→   149→              placeholder="DC"
+   150→   150→              maxLength={2}
+   151→   151→            />
+   152→   152→          </Field>
+   153→   153→          <Field label="Adresse">
+   154→   154→            <input value={form.address} onChange={set("address")} className={inputCls} placeholder="Kaloum, rue KA 012, Conakry" />
+   155→   155→          </Field>
+   156→   156→          <Field label="Téléphone">
+   157→   157→            <input value={form.phone} onChange={set("phone")} className={inputCls} placeholder="+224 622 00 00 00" />
+   158→   158→          </Field>
+   159→   159→          <Field label="Email">
+   160→   160→            <input type="email" value={form.email} onChange={set("email")} className={inputCls} placeholder="contact@domaine.gn" />
+   161→   161→          </Field>
+   162→   162→          <Field label="Couleur d'accent" hint="Utilisée pour le monogramme et les filets des documents">
+   163→   163→            <div className="flex items-center gap-3">
+   164→   164→              <input
+   165→   165→                type="color"
+   166→   166→                value={form.accentColor}
+   167→   167→                onChange={set("accentColor")}
+   168→   168→                aria-label="Choisir la couleur d'accent"
+   169→   169→                className="h-9 w-14 cursor-pointer rounded-md border border-input bg-background p-1"
+   170→   170→              />
+   171→   171→              <span className="flex items-center gap-2 text-[12.5px] text-muted-foreground">
+   172→   172→                <span
+   173→   173→                  className="inline-flex size-7 items-center justify-center rounded-[7px] font-display text-[12px] font-semibold text-white"
+   174→   174→                  style={{ backgroundColor: form.accentColor }}
+   175→   175→                >
+   176→   176→                  {form.monogram || "D"}
+   177→   177→                </span>
+   178→   178→                <span className="tnum uppercase">{form.accentColor}</span>
+   179→   179→              </span>
+   180→   180→            </div>
+   181→   181→          </Field>
+   182→   182→          <Field label="Préfixe des factures" hint="Ex. FA-2026-">
+   183→   183→            <input value={form.invoicePrefix} onChange={set("invoicePrefix")} className={inputCls} />
+   184→   184→          </Field>
+   185→   185→          <Field label="Préfixe des quittances" hint="Ex. QU-2026-">
+   186→   186→            <input value={form.receiptPrefix} onChange={set("receiptPrefix")} className={inputCls} />
+   187→   187→          </Field>
+   188→   188→        </div>
+   189→   189→
+   190→   190→        <Field label="Mentions légales" className="mt-4" hint="Portées en pied de chaque document imprimé">
+   191→   191→          <textarea value={form.legalMentions} onChange={set("legalMentions")} rows={3} className={`${inputCls} h-auto py-2`} />
+   192→   192→        </Field>
+   193→   193→
+   194→   194→        <div className="mt-5 flex justify-end">
+   195→   195→          <Button onClick={submit} disabled={busy}>
+   196→   196→            {busy ? "Enregistrement…" : "Enregistrer"}
+   197→   197→          </Button>
+   198→   198→        </div>
+   199→   199→      </SectionCard>
+   200→   200→
+   201→   201→      <SectionCard title="Devise de référence" subtitle="Réservée à la configuration système">
+   202→   202→        <div className="flex items-center gap-3">
+   203→   203→          <span className="flex size-11 items-center justify-center rounded-[9px] bg-primary/10 font-display text-[15px] font-semibold text-primary">
+   204→   204→            GNF
+   205→   205→          </span>
+   206→   206→          <div>
+   207→   207→            <p className="text-[14px] font-medium">Franc guinéen (GNF)</p>
+   208→   208→            <p className="text-[12.5px] text-muted-foreground">Sans décimales — tous les montants sont libellés en GNF.</p>
+   209→   209→          </div>
+   210→   210→        </div>
+   211→   211→        <p className="mt-4 border-t pt-4 text-[12.5px] leading-relaxed text-muted-foreground">
+   212→   212→          Les taux de conversion des autres devises sont gérés dans l'onglet Devises. Ils servent
+   213→   213→          uniquement d'aide au calcul : la comptabilité reste tenue en GNF.
+   214→   214→        </p>
+   215→   215→      </SectionCard>
+   216→   216→    </div>
+   217→   217→  );
+   218→   218→}
+   219→   219→
+   220→   220→/* ————— Onglet Utilisateurs ————— */
+   221→   221→function UsersTab({ users, loading }: { users: SettingsUser[]; loading?: boolean }) {
+   222→   222→  return (
+   223→   223→    <SectionCard
+   224→   224→      title="Utilisateurs"
+   225→   225→      subtitle="Comptes ayant accès à l'espace de gestion"
+   226→   226→      bodyClassName="p-0"
+   227→   227→    >
+   228→   228→      {loading ? (
+   229→   229→        <div className="p-5"><div className="lux-skeleton h-24 rounded-md bg-secondary" /></div>
+   230→   230→      ) : users.length === 0 ? (
+   231→   231→        <EmptyState icon={Users} title="Aucun utilisateur" hint="Les comptes de l'agence apparaîtront ici." />
+   232→   232→      ) : (
+   233→   233→        <div className="overflow-x-auto">
+   234→   234→          <table className="w-full border-collapse text-[13px]">
+   235→   235→            <thead>
+   236→   236→              <tr className="border-b bg-secondary/70 text-[11px] font-semibold uppercase tracking-[0.07em] text-muted-foreground">
+   237→   237→                <th className="px-5 py-2.5 text-left">Nom</th>
+   238→   238→                <th className="px-5 py-2.5 text-left">Email</th>
+   239→   239→                <th className="hidden px-5 py-2.5 text-left md:table-cell">Rôle</th>
+   240→   240→                <th className="px-5 py-2.5 text-center">Actif</th>
+   241→   241→                <th className="hidden px-5 py-2.5 text-right lg:table-cell">Créé le</th>
+   242→   242→              </tr>
+   243→   243→            </thead>
+   244→   244→            <tbody className="divide-y">
+   245→   245→              {users.map((u) => (
+   246→   246→                <tr key={u.id} className="transition-colors hover:bg-secondary/40">
+   247→   247→                  <td className="px-5 py-3 font-medium">{u.name}</td>
+   248→   248→                  <td className="px-5 py-3 text-muted-foreground">{u.email}</td>
+   249→   249→                  <td className="hidden px-5 py-3 md:table-cell">{label(USER_ROLES, u.role)}</td>
+   250→   250→                  <td className="px-5 py-3 text-center">
+   251→   251→                    <span className={`inline-flex items-center gap-1.5 text-[12px] ${u.active ? "text-success" : "text-muted-foreground"}`}>
+   252→   252→                      <span className={`inline-block size-1.5 rounded-full ${u.active ? "bg-success" : "bg-muted-foreground/40"}`} />
+   253→   253→                      {u.active ? "Actif" : "Inactif"}
+   254→   254→                    </span>
+   255→   255→                  </td>
+   256→   256→                  <td className="hidden px-5 py-3 text-right tnum text-muted-foreground lg:table-cell">
+   257→   257→                    {fmtDate(u.createdAt)}
+   258→   258→                  </td>
+   259→   259→                </tr>
+   260→   260→              ))}
+   261→   261→            </tbody>
+   262→   262→          </table>
+   263→   263→        </div>
+   264→   264→      )}
+   265→   265→      <p className="border-t px-5 py-3 text-[12.5px] text-muted-foreground">
+   266→   266→        La gestion fine des rôles et des habilitations arrive en phase 2.
+   267→   267→      </p>
+   268→   268→    </SectionCard>
+   269→   269→  );
+   270→   270→}
+   271→   271→
+   272→   272→/* ————— Onglet Taxes ————— */
+   273→   273→function TaxesTab({ taxes, loading }: { taxes: TaxItem[]; loading?: boolean }) {
+   274→   274→  const invalidate = useInvalidateSettings();
+   275→   275→  const [createOpen, setCreateOpen] = React.useState(false);
+   276→   276→  const [deleting, setDeleting] = React.useState<string | null>(null);
+   277→   277→
+   278→   278→  const remove = async (t: TaxItem) => {
+   279→   279→    if (!confirm(`Supprimer la taxe « ${t.name} » ?`)) return;
+   280→   280→    setDeleting(t.id);
+   281→   281→    try {
+   282→   282→      await apiDelete(`/api/settings?kind=tax&id=${t.id}`);
+   283→   283→      invalidate();
+   284→   284→      toast.success("Taxe supprimée");
+   285→   285→    } catch (e) {
+   286→   286→      toast.error(e instanceof Error ? e.message : "Suppression impossible");
+   287→   287→    } finally {
+   288→   288→      setDeleting(null);
+   289→   289→    }
+   290→   290→  };
+   291→   291→
+   292→   292→  return (
+   293→   293→    <SectionCard
+   294→   294→      title="Taxes et contributions"
+   295→   295→      subtitle="Appliquées automatiquement au calcul des documents"
+   296→   296→      bodyClassName="p-0"
+   297→   297→      actions={
+   298→   298→        <Button size="sm" variant="outline" onClick={() => setCreateOpen(true)}>
+   299→   299→          <Plus className="size-4" /> Nouvelle taxe
+   300→   300→        </Button>
+   301→   301→      }
+   302→   302→    >
+   303→   303→      {loading ? (
+   304→   304→        <div className="p-5"><div className="lux-skeleton h-24 rounded-md bg-secondary" /></div>
+   305→   305→      ) : taxes.length === 0 ? (
+   306→   306→        <EmptyState
+   307→   307→          icon={Percent}
+   308→   308→          title="Aucune taxe"
+   309→   309→          hint="Créez une taxe (ex. TVA 18 %) pour l'appliquer aux quittances et factures."
+   310→   310→          action={
+   311→   311→            <Button variant="outline" onClick={() => setCreateOpen(true)}>
+   312→   312→              <Plus className="size-4" /> Nouvelle taxe
+   313→   313→            </Button>
+   314→   314→          }
+   315→   315→        />
+   316→   316→      ) : (
+   317→   317→        <div className="overflow-x-auto">
+   318→   318→          <table className="w-full border-collapse text-[13px]">
+   319→   319→            <thead>
+   320→   320→              <tr className="border-b bg-secondary/70 text-[11px] font-semibold uppercase tracking-[0.07em] text-muted-foreground">
+   321→   321→                <th className="px-5 py-2.5 text-left">Nom</th>
+   322→   322→                <th className="px-5 py-2.5 text-right">Taux</th>
+   323→   323→                <th className="hidden px-5 py-2.5 text-left sm:table-cell">Base</th>
+   324→   324→                <th className="px-5 py-2.5 text-center">Active</th>
+   325→   325→                <th className="px-5 py-2.5 text-right">Actions</th>
+   326→   326→              </tr>
+   327→   327→            </thead>
+   328→   328→            <tbody className="divide-y">
+   329→   329→              {taxes.map((t) => (
+   330→   330→                <tr key={t.id} className="transition-colors hover:bg-secondary/40">
+   331→   331→                  <td className="px-5 py-3 font-medium">{t.name}</td>
+   332→   332→                  <td className="tnum px-5 py-3 text-right">{t.rate} %</td>
+   333→   333→                  <td className="hidden px-5 py-3 sm:table-cell">
+   334→   334→                    {t.appliesTo === "RENT" ? "Loyers" : t.appliesTo === "CHARGES" ? "Charges" : "Loyers et charges"}
+   335→   335→                  </td>
+   336→   336→                  <td className="px-5 py-3 text-center">
+   337→   337→                    <Switch checked={t.active} disabled aria-label={`Taxe ${t.active ? "active" : "inactive"}`} />
+   338→   338→                  </td>
+   339→   339→                  <td className="px-5 py-3 text-right">
+   340→   340→                    <button
+   341→   341→                      onClick={() => remove(t)}
+   342→   342→                      disabled={deleting === t.id}
+   343→   343→                      className="inline-flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+   344→   344→                      aria-label={`Supprimer la taxe ${t.name}`}
+   345→   345→                      title="Supprimer"
+   346→   346→                    >
+   347→   347→                      <Trash2 className="size-4" />
+   348→   348→                    </button>
+   349→   349→                  </td>
+   350→   350→                </tr>
+   351→   351→              ))}
+   352→   352→            </tbody>
+   353→   353→          </table>
+   354→   354→        </div>
+   355→   355→      )}
+   356→   356→      <p className="border-t px-5 py-3 text-[12.5px] text-muted-foreground">
+   357→   357→        Les taxes actives s'appliquent aux prochaines quittances et factures — l'état actif se définit
+   358→   358→        à la création.
+   359→   359→      </p>
+   360→   360→
+   361→   361→      <CreateTaxDialog open={createOpen} onOpenChange={setCreateOpen} onCreated={invalidate} />
+   362→   362→    </SectionCard>
+   363→   363→  );
+   364→   364→}
+   365→   365→
+   366→   366→function CreateTaxDialog({
+   367→   367→  open,
+   368→   368→  onOpenChange,
+   369→   369→  onCreated,
+   370→   370→}: {
+   371→   371→  open: boolean;
+   372→   372→  onOpenChange: (v: boolean) => void;
+   373→   373→  onCreated: () => void;
+   374→   374→}) {
+   375→   375→  const [name, setName] = React.useState("");
+   376→   376→  const [rate, setRate] = React.useState("");
+   377→   377→  const [appliesTo, setAppliesTo] = React.useState("RENT");
+   378→   378→  const [active, setActive] = React.useState(true);
+   379→   379→  const [busy, setBusy] = React.useState(false);
+   380→   380→
+   381→   381→  const submit = async () => {
+   382→   382→    if (!name.trim() || !Number(rate)) {
+   383→   383→      toast.error("Renseignez un nom et un taux supérieur à zéro.");
+   384→   384→      return;
+   385→   385→    }
+   386→   386→    setBusy(true);
+   387→   387→    try {
+   388→   388→      await apiPost("/api/settings", {
+   389→   389→        kind: "tax", name: name.trim(), rate: Number(rate.replace(",", ".")), appliesTo, active,
+   390→   390→      });
+   391→   391→      onOpenChange(false);
+   392→   392→      setName(""); setRate(""); setAppliesTo("RENT"); setActive(true);
+   393→   393→      onCreated();
+   394→   394→      toast.success("Taxe créée");
+   395→   395→    } catch (e) {
+   396→   396→      toast.error(e instanceof Error ? e.message : "Création impossible");
+   397→   397→    } finally {
+   398→   398→      setBusy(false);
+   399→   399→    }
+   400→   400→  };
+   401→   401→
+   402→   402→  return (
+   403→   403→    <Dialog open={open} onOpenChange={onOpenChange}>
+   404→   404→      <DialogContent className="sm:max-w-md">
+   405→   405→        <DialogHeader>
+   406→   406→          <DialogTitle className="font-display text-[22px] font-medium">Nouvelle taxe</DialogTitle>
+   407→   407→          <DialogDescription>Elle sera appliquée aux prochains documents émis.</DialogDescription>
+   408→   408→        </DialogHeader>
+   409→   409→        <div className="space-y-3">
+   410→   410→          <Field label="Nom" required>
+   411→   411→            <input value={name} onChange={(e) => setName(e.target.value)} className={inputCls} placeholder="TVA" />
+   412→   412→          </Field>
+   413→   413→          <div className="grid grid-cols-2 gap-3">
+   414→   414→            <Field label="Taux (%)" required>
+   415→   415→              <input value={rate} onChange={(e) => setRate(e.target.value)} inputMode="decimal" className={inputCls} placeholder="18" />
+   416→   416→            </Field>
+   417→   417→            <Field label="Base d'application">
+   418→   418→              <select value={appliesTo} onChange={(e) => setAppliesTo(e.target.value)} className={inputCls} aria-label="Base d'application">
+   419→   419→                <option value="RENT">Loyers</option>
+   420→   420→                <option value="CHARGES">Charges</option>
+   421→   421→                <option value="ALL">Loyers et charges</option>
+   422→   422→              </select>
+   423→   423→            </Field>
+   424→   424→          </div>
+   425→   425→          <label className="flex items-center justify-between rounded-md border px-3.5 py-2.5">
+   426→   426→            <span className="text-[13px] font-medium">Taxe active dès sa création</span>
+   427→   427→            <Switch checked={active} onCheckedChange={setActive} aria-label="Taxe active" />
+   428→   428→          </label>
+   429→   429→        </div>
+   430→   430→        <DialogFooter>
+   431→   431→          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>Annuler</Button>
+   432→   432→          <Button onClick={submit} disabled={busy}>{busy ? "Création…" : "Créer la taxe"}</Button>
+   433→   433→        </DialogFooter>
+   434→   434→      </DialogContent>
+   435→   435→    </Dialog>
+   436→   436→  );
+   437→   437→}
+   438→   438→
+   439→   439→/* ————— Onglet Devises ————— */
+   440→   440→function FxTab({ fxRates, loading }: { fxRates: FxItem[]; loading?: boolean }) {
+   441→   441→  const invalidate = useInvalidateSettings();
+   442→   442→  const [dialogOpen, setDialogOpen] = React.useState(false);
+   443→   443→  const [editingCode, setEditingCode] = React.useState<string | null>(null);
+   444→   444→  const [code, setCode] = React.useState("");
+   445→   445→  const [rate, setRate] = React.useState("");
+   446→   446→  const [busy, setBusy] = React.useState(false);
+   447→   447→  const [deleting, setDeleting] = React.useState<string | null>(null);
+   448→   448→
+   449→   449→  const openDialog = (fx?: FxItem) => {
+   450→   450→    setEditingCode(fx?.code ?? null);
+   451→   451→    setCode(fx?.code ?? "");
+   452→   452→    setRate(fx ? String(fx.rate) : "");
+   453→   453→    setDialogOpen(true);
+   454→   454→  };
+   455→   455→
+   456→   456→  const submit = async () => {
+   457→   457→    if (!code.trim() || !Number(rate)) {
+   458→   458→      toast.error("Renseignez un code devise (3 lettres) et un taux.");
+   459→   459→      return;
+   460→   460→    }
+   461→   461→    setBusy(true);
+   462→   462→    try {
+   463→   463→      await apiPost("/api/settings", {
+   464→   464→        kind: "fx",
+   465→   465→        code: code.trim().toUpperCase(),
+   466→   466→        rate: Number(rate.replace(",", ".")),
+   467→   467→      });
+   468→   468→      setDialogOpen(false);
+   469→   469→      invalidate();
+   470→   470→      toast.success(editingCode ? `Taux ${code.toUpperCase()} mis à jour` : "Devise ajoutée");
+   471→   471→    } catch (e) {
+   472→   472→      toast.error(e instanceof Error ? e.message : "Enregistrement impossible");
+   473→   473→    } finally {
+   474→   474→      setBusy(false);
+   475→   475→    }
+   476→   476→  };
+   477→   477→
+   478→   478→  const remove = async (fx: FxItem) => {
+   479→   479→    if (!confirm(`Supprimer le taux de change ${fx.code} ?`)) return;
+   480→   480→    setDeleting(fx.id);
+   481→   481→    try {
+   482→   482→      await apiDelete(`/api/settings?kind=fx&id=${fx.id}`);
+   483→   483→      invalidate();
+   484→   484→      toast.success("Devise supprimée");
+   485→   485→    } catch (e) {
+   486→   486→      toast.error(e instanceof Error ? e.message : "Suppression impossible");
+   487→   487→    } finally {
+   488→   488→      setDeleting(null);
+   489→   489→    }
+   490→   490→  };
+   491→   491→
+   492→   492→  return (
+   493→   493→    <SectionCard
+   494→   494→      title="Devises et taux de change"
+   495→   495→      subtitle="Taux indicatifs convertis vers le franc guinéen"
+   496→   496→      bodyClassName="p-0"
+   497→   497→      actions={
+   498→   498→        <Button size="sm" variant="outline" onClick={() => openDialog()}>
+   499→   499→          <Plus className="size-4" /> Ajouter une devise
+   500→   500→        </Button>
+   501→   501→      }
+   502→   502→    >
+   503→   503→      {loading ? (
+   504→   504→        <div className="p-5"><div className="lux-skeleton h-24 rounded-md bg-secondary" /></div>
+   505→   505→      ) : fxRates.length === 0 ? (
+   506→   506→        <EmptyState
+   507→   507→          icon={Coins}
+   508→   508→          title="Aucune devise"
+   509→   509→          hint="Ajoutez un taux (ex. USD 8 600) pour aider à la conversion des loyers."
+   510→   510→          action={
+   511→   511→            <Button variant="outline" onClick={() => openDialog()}>
+   512→   512→              <Plus className="size-4" /> Ajouter une devise
+   513→   513→            </Button>
+   514→   514→          }
+   515→   515→        />
+   516→   516→      ) : (
+   517→   517→        <div className="overflow-x-auto">
+   518→   518→          <table className="w-full border-collapse text-[13px]">
+   519→   519→            <thead>
+   520→   520→              <tr className="border-b bg-secondary/70 text-[11px] font-semibold uppercase tracking-[0.07em] text-muted-foreground">
+   521→   521→                <th className="px-5 py-2.5 text-left">Code</th>
+   522→   522→                <th className="px-5 py-2.5 text-right">Taux vers GNF</th>
+   523→   523→                <th className="hidden px-5 py-2.5 text-right sm:table-cell">Mise à jour</th>
+   524→   524→                <th className="px-5 py-2.5 text-right">Actions</th>
+   525→   525→              </tr>
+   526→   526→            </thead>
+   527→   527→            <tbody className="divide-y">
+   528→   528→              {fxRates.map((fx) => (
+   529→   529→                <tr key={fx.id} className="transition-colors hover:bg-secondary/40">
+   530→   530→                  <td className="px-5 py-3 font-medium tracking-wide">{fx.code}</td>
+   531→   531→                  <td className="tnum px-5 py-3 text-right">1 {fx.code} = {fmtMoney(fx.rate)}</td>
+   532→   532→                  <td className="hidden px-5 py-3 text-right tnum text-muted-foreground sm:table-cell">
+   533→   533→                    {fmtDate(fx.updatedAt)}
+   534→   534→                  </td>
+   535→   535→                  <td className="px-5 py-3">
+   536→   536→                    <div className="flex items-center justify-end gap-1">
+   537→   537→                      <Button size="sm" variant="ghost" className="h-8 px-2.5 text-[12.5px]" onClick={() => openDialog(fx)}>
+   538→   538→                        Modifier
+   539→   539→                      </Button>
+   540→   540→                      <button
+   541→   541→                        onClick={() => remove(fx)}
+   542→   542→                        disabled={deleting === fx.id}
+   543→   543→                        className="inline-flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+   544→   544→                        aria-label={`Supprimer la devise ${fx.code}`}
+   545→   545→                        title="Supprimer"
+   546→   546→                      >
+   547→   547→                        <Trash2 className="size-4" />
+   548→   548→                      </button>
+   549→   549→                    </div>
+   550→   550→                  </td>
+   551→   551→                </tr>
+   552→   552→              ))}
+   553→   553→            </tbody>
+   554→   554→          </table>
+   555→   555→        </div>
+   556→   556→      )}
+   557→   557→      <p className="border-t px-5 py-3 text-[12.5px] text-muted-foreground">
+   558→   558→        Devise de référence : GNF — sans décimales. Saisir un code existant met simplement son taux à jour.
+   559→   559→      </p>
+   560→   560→
+   561→   561→      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+   562→   562→        <DialogContent className="sm:max-w-sm">
+   563→   563→          <DialogHeader>
+   564→   564→            <DialogTitle className="font-display text-[22px] font-medium">
+   565→   565→              {editingCode ? `Taux ${editingCode}` : "Nouvelle devise"}
+   566→   566→            </DialogTitle>
+   567→   567→            <DialogDescription>
+   568→   568→              Combien vaut 1 unité de cette devise, en francs guinéens ?
+   569→   569→            </DialogDescription>
+   570→   570→          </DialogHeader>
+   571→   571→          <div className="grid grid-cols-2 gap-3">
+   572→   572→            <Field label="Code devise" required hint="3 lettres (USD, EUR…)">
+   573→   573→              <input
+   574→   574→                value={code}
+   575→   575→                onChange={(e) => setCode(e.target.value.toUpperCase().slice(0, 3))}
+   576→   576→                disabled={!!editingCode}
+   577→   577→                className={inputCls}
+   578→   578→                placeholder="USD"
+   579→   579→              />
+   580→   580→            </Field>
+   581→   581→            <Field label="Taux vers GNF" required>
+   582→   582→              <input value={rate} onChange={(e) => setRate(e.target.value)} inputMode="decimal" className={inputCls} placeholder="8 600" />
+   583→   583→            </Field>
+   584→   584→          </div>
+   585→   585→          <DialogFooter>
+   586→   586→            <Button variant="outline" onClick={() => setDialogOpen(false)} disabled={busy}>Annuler</Button>
+   587→   587→            <Button onClick={submit} disabled={busy}>{busy ? "Enregistrement…" : "Enregistrer"}</Button>
+   588→   588→          </DialogFooter>
+   589→   589→        </DialogContent>
+   590→   590→      </Dialog>
+   591→   591→    </SectionCard>
+   592→   592→  );
+   593→   593→}
+   594→   594→
+   595→   595→/* ————— Onglet Comptes ————— */
+   596→   596→function AccountsTab({ accounts, loading }: { accounts: AccountItem[]; loading?: boolean }) {
+   597→   597→  const invalidate = useInvalidateSettings();
+   598→   598→  const [createOpen, setCreateOpen] = React.useState(false);
+   599→   599→  const [deleting, setDeleting] = React.useState<string | null>(null);
+   600→   600→
+   601→   601→  const remove = async (a: AccountItem) => {
+   602→   602→    if (!confirm(`Supprimer le compte « ${a.name} » ?`)) return;
+   603→   603→    setDeleting(a.id);
+   604→   604→    try {
+   605→   605→      await apiDelete(`/api/settings?kind=account&id=${a.id}`);
+   606→   606→      invalidate();
+   607→   607→      toast.success("Compte supprimé");
+   608→   608→    } catch (e) {
+   609→   609→      toast.error(e instanceof Error ? e.message : "Suppression impossible");
+   610→   610→    } finally {
+   611→   611→      setDeleting(null);
+   612→   612→    }
+   613→   613→  };
+   614→   614→
+   615→   615→  const total = accounts.reduce((s, a) => s + a.balance, 0);
+   616→   616→
+   617→   617→  return (
+   618→   618→    <div className="space-y-4">
+   619→   619→      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+   620→   620→        {loading ? (
+   621→   621→          Array.from({ length: 3 }).map((_, i) => (
+   622→   622→            <div key={i} className="lux-skeleton h-32 rounded-[14px] bg-secondary" />
+   623→   623→          ))
+   624→   624→        ) : accounts.length === 0 ? (
+   625→   625→          <div className="sm:col-span-2 xl:col-span-3">
+   626→   626→            <SectionCard>
+   627→   627→              <EmptyState
+   628→   628→                icon={Wallet}
+   629→   629→                title="Aucun compte"
+   630→   630→                hint="Créez une caisse ou un compte bancaire pour suivre la trésorerie."
+   631→   631→                action={
+   632→   632→                  <Button variant="outline" onClick={() => setCreateOpen(true)}>
+   633→   633→                    <Plus className="size-4" /> Nouveau compte
+   634→   634→                  </Button>
+   635→   635→                }
+   636→   636→              />
+   637→   637→            </SectionCard>
+   638→   638→          </div>
+   639→   639→        ) : (
+   640→   640→          accounts.map((a) => {
+   641→   641→            const Icon = a.type === "BANK" ? Landmark : Wallet;
+   642→   642→            return (
+   643→   643→              <SectionCard key={a.id} bodyClassName="p-5">
+   644→   644→                <div className="flex items-start justify-between gap-3">
+   645→   645→                  <div className="flex items-center gap-3">
+   646→   646→                    <span className="flex size-10 items-center justify-center rounded-[9px] bg-primary/10">
+   647→   647→                      <Icon className="size-4.5 text-primary" />
+   648→   648→                    </span>
+   649→   649→                    <div>
+   650→   650→                      <p className="text-[14.5px] font-medium leading-tight">{a.name}</p>
+   651→   651→                      <p className="text-[12px] text-muted-foreground">{label(ACCOUNT_TYPES, a.type)}</p>
+   652→   652→                    </div>
+   653→   653→                  </div>
+   654→   654→                  <button
+   655→   655→                    onClick={() => remove(a)}
+   656→   656→                    disabled={deleting === a.id}
+   657→   657→                    className="inline-flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+   658→   658→                    aria-label={`Supprimer le compte ${a.name}`}
+   659→   659→                    title="Supprimer"
+   660→   660→                  >
+   661→   661→                    <Trash2 className="size-4" />
+   662→   662→                  </button>
+   663→   663→                </div>
+   664→   664→                <div className="mt-4 border-t pt-3">
+   665→   665→                  <p className="text-[10.5px] font-semibold uppercase tracking-[0.1em] text-muted-foreground">Solde</p>
+   666→   666→                  <p className="font-display text-[24px] font-medium leading-tight tnum">
+   667→   667→                    <Money value={a.balance} />
+   668→   668→                  </p>
+   669→   669→                </div>
+   670→   670→              </SectionCard>
+   671→   671→            );
+   672→   672→          })
+   673→   673→        )}
+   674→   674→      </div>
+   675→   675→
+   676→   676→      <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border bg-card px-5 py-3.5">
+   677→   677→        <p className="text-[13px] text-muted-foreground">
+   678→   678→          {accounts.length} compte{accounts.length > 1 ? "s" : ""} de trésorerie
+   679→   679→        </p>
+   680→   680→        <div className="flex items-center gap-3">
+   681→   681→          <span className="text-[13px] text-muted-foreground">Solde total :</span>
+   682→   682→          <Money value={total} className="text-[14px] font-medium" />
+   683→   683→          <Button size="sm" variant="outline" onClick={() => setCreateOpen(true)}>
+   684→   684→            <Plus className="size-4" /> Nouveau compte
+   685→   685→          </Button>
+   686→   686→        </div>
+   687→   687→      </div>
+   688→   688→
+   689→   689→      <CreateAccountDialog open={createOpen} onOpenChange={setCreateOpen} onCreated={invalidate} />
+   690→   690→    </div>
+   691→   691→  );
+   692→   692→}
+   693→   693→
+   694→   694→function CreateAccountDialog({
+   695→   695→  open,
+   696→   696→  onOpenChange,
+   697→   697→  onCreated,
+   698→   698→}: {
+   699→   699→  open: boolean;
+   700→   700→  onOpenChange: (v: boolean) => void;
+   701→   701→  onCreated: () => void;
+   702→   702→}) {
+   703→   703→  const [name, setName] = React.useState("");
+   704→   704→  const [type, setType] = React.useState("CASH");
+   705→   705→  const [balance, setBalance] = React.useState("");
+   706→   706→  const [busy, setBusy] = React.useState(false);
+   707→   707→
+   708→   708→  const submit = async () => {
+   709→   709→    if (!name.trim()) {
+   710→   710→      toast.error("Le nom du compte est requis.");
+   711→   711→      return;
+   712→   712→    }
+   713→   713→    setBusy(true);
+   714→   714→    try {
+   715→   715→      await apiPost("/api/settings", {
+   716→   716→        kind: "account",
+   717→   717→        name: name.trim(),
+   718→   718→        type,
+   719→   719→        balance: balance.trim() ? Number(balance.replace(",", ".").replace(/\s/g, "")) : 0,
+   720→   720→      });
+   721→   721→      onOpenChange(false);
+   722→   722→      setName(""); setType("CASH"); setBalance("");
+   723→   723→      onCreated();
+   724→   724→      toast.success("Compte créé");
+   725→   725→    } catch (e) {
+   726→   726→      toast.error(e instanceof Error ? e.message : "Création impossible");
+   727→   727→    } finally {
+   728→   728→      setBusy(false);
+   729→   729→    }
+   730→   730→  };
+   731→   731→
+   732→   732→  return (
+   733→   733→    <Dialog open={open} onOpenChange={onOpenChange}>
+   734→   734→      <DialogContent className="sm:max-w-sm">
+   735→   735→        <DialogHeader>
+   736→   736→          <DialogTitle className="font-display text-[22px] font-medium">Nouveau compte</DialogTitle>
+   737→   737→          <DialogDescription>Caisse, banque ou wallet mobile money de l'agence.</DialogDescription>
+   738→   738→        </DialogHeader>
+   739→   739→        <div className="space-y-3">
+   740→   740→          <Field label="Nom" required>
+   741→   741→            <input value={name} onChange={(e) => setName(e.target.value)} className={inputCls} placeholder="Caisse principale" />
+   742→   742→          </Field>
+   743→   743→          <div className="grid grid-cols-2 gap-3">
+   744→   744→            <Field label="Type">
+   745→   745→              <select value={type} onChange={(e) => setType(e.target.value)} className={inputCls} aria-label="Type de compte">
+   746→   746→                {Object.entries(ACCOUNT_TYPES).map(([v, l]) => (
+   747→   747→                  <option key={v} value={v}>{l}</option>
+   748→   748→                ))}
+   749→   749→              </select>
+   750→   750→            </Field>
+   751→   751→            <Field label="Solde initial (GNF)">
+   752→   752→              <input value={balance} onChange={(e) => setBalance(e.target.value)} inputMode="decimal" className={inputCls} placeholder="0" />
+   753→   753→            </Field>
+   754→   754→          </div>
+   755→   755→        </div>
+   756→   756→        <DialogFooter>
+   757→   757→          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>Annuler</Button>
+   758→   758→          <Button onClick={submit} disabled={busy}>{busy ? "Création…" : "Créer le compte"}</Button>
+   759→   759→        </DialogFooter>
+   760→   760→      </DialogContent>
+   761→   761→    </Dialog>
+   762→   762→  );
+   763→   763→}
+   764→   764→

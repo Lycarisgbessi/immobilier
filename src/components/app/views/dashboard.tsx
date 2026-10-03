@@ -4,16 +4,16 @@
 import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
 import { apiGet } from "@/lib/client";
-import { useApp } from "@/lib/store";
+import { useApp, type ViewKey } from "@/lib/store";
 import type { DashboardData } from "@/lib/types";
 import { fmtMoney, fmtMoneyShort, fmtDate, fmtPct } from "@/lib/format";
 import {
-  KpiCard, PageHeader, SectionCard, Money, StatusBadge, EmptyState, SkeletonCards, SkeletonRows,
+  KpiCard, PageHeader, SectionCard, Money, MoneyFx, StatusBadge, EmptyState, SkeletonCards, SkeletonRows,
 } from "@/components/app/ui/bits";
 import { InOutChart, CategoryPie, CompareBars } from "@/components/app/ui/charts";
 import {
   Banknote, Building2, Sparkles,
-  CalendarClock, FileWarning, Receipt, Scale,
+  CalendarClock, FileSignature, FileWarning, FolderOpen, Receipt, Scale, Tag, Wrench,
 } from "lucide-react";
 import { DUE_STATUS, label } from "@/lib/constants";
 import { cn } from "@/lib/utils";
@@ -21,9 +21,10 @@ import { cn } from "@/lib/utils";
 export function DashboardView() {
   const setView = useApp((s) => s.setView);
   const openPalette = useApp((s) => s.openPalette);
+  const period = useApp((s) => s.period);
   const { data, isLoading } = useQuery({
-    queryKey: ["dashboard"],
-    queryFn: () => apiGet<DashboardData>("/api/dashboard?months=12"),
+    queryKey: ["dashboard", period],
+    queryFn: () => apiGet<DashboardData>(`/api/dashboard?months=${period}`),
   });
 
   const k = data?.kpis;
@@ -32,7 +33,7 @@ export function DashboardView() {
     <div className="space-y-6">
       <PageHeader
         title="Tableau de bord"
-        subtitle="Vue d'ensemble du portefeuille — 12 derniers mois"
+        subtitle={`Vue d'ensemble du portefeuille — ${period} derniers mois`}
         actions={
           <button
             onClick={() => setView("ai")}
@@ -51,24 +52,24 @@ export function DashboardView() {
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6">
           <KpiCard
             label="Valeur investie"
-            value={<Money value={k!.investedTotal} short />}
+            value={<MoneyFx amount={k!.investedTotal} short />}
             hint={`Portefeuille estimé ${fmtMoneyShort(k!.portfolioValue)}`}
           />
           <KpiCard
             label="Loyers du mois"
-            value={<Money value={k!.rentsMonth} short />}
+            value={<MoneyFx amount={k!.rentsMonth} short tone="in" />}
             hint={`Année : ${fmtMoneyShort(k!.rentsYear)}`}
             tone="in"
           />
           <KpiCard
             label="Charges du mois"
-            value={<Money value={k!.chargesMonth} short />}
+            value={<MoneyFx amount={k!.chargesMonth} short tone="out" />}
             hint={`Année : ${fmtMoneyShort(k!.chargesYear)}`}
             tone="out"
           />
           <KpiCard
             label="Résultat net du mois"
-            value={<Money value={k!.netResultMonth} short colored />}
+            value={<MoneyFx amount={k!.netResultMonth} short tone={k!.netResultMonth >= 0 ? "in" : "out"} />}
             hint={`Année : ${fmtMoneyShort(k!.netResultYear)}`}
             tone={k!.netResultMonth >= 0 ? "in" : "out"}
           />
@@ -215,6 +216,9 @@ export function DashboardView() {
             <div className="p-5"><SkeletonRows rows={4} /></div>
           )}
         </SectionCard>
+
+        {/* Mini-agenda : 30 prochains jours, toutes natures d'événements */}
+        <AgendaCard onOpen={setView} />
       </div>
 
       {/* Impayés */}
@@ -253,5 +257,118 @@ export function DashboardView() {
         </SectionCard>
       )}
     </div>
+  );
+}
+
+/* ————————————————————— Mini-agenda — 30 prochains jours ————————————————————— */
+
+interface AgendaEvent {
+  id: string;
+  kind: "RENT" | "SALE" | "LEASE_END" | "INCIDENT" | "CHARGE" | "DOC";
+  date: string;
+  label: string;
+  amount?: number;
+  severity?: string;
+}
+
+const AGENDA_KIND: Record<
+  AgendaEvent["kind"],
+  { icon: React.ComponentType<{ className?: string }>; view: ViewKey }
+> = {
+  RENT: { icon: Banknote, view: "rents" },
+  SALE: { icon: Tag, view: "sales" },
+  LEASE_END: { icon: FileSignature, view: "leases" },
+  INCIDENT: { icon: Wrench, view: "incidents" },
+  CHARGE: { icon: Receipt, view: "charges" },
+  DOC: { icon: FolderOpen, view: "documents" },
+};
+
+function isPastDay(date: string): boolean {
+  const d = new Date(date);
+  if (isNaN(d.getTime())) return false;
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  return d.getTime() < today.getTime();
+}
+
+/**
+ * Carte agenda : ne doit jamais faire planter le tableau de bord.
+ * En cas d'erreur API, la carte reste affichée avec un message discret.
+ */
+function AgendaCard({ onOpen }: { onOpen: (v: ViewKey) => void }) {
+  const { data, isLoading, isError } = useQuery({
+    queryKey: ["agenda"],
+    queryFn: () => apiGet<{ events: AgendaEvent[] }>("/api/agenda?days=30"),
+    retry: 1,
+  });
+  const events = data?.events ?? [];
+
+  return (
+    <SectionCard
+      title="Agenda — 30 jours"
+      subtitle="Loyers, ventes, fins de baux, interventions, charges et documents à surveiller"
+      className="xl:col-span-3"
+      bodyClassName="p-0"
+    >
+      {isError ? (
+        <p className="px-5 py-6 text-center text-[13px] text-muted-foreground">
+          Agenda indisponible pour le moment.
+        </p>
+      ) : isLoading ? (
+        <div className="p-5">
+          <SkeletonRows rows={5} />
+        </div>
+      ) : events.length === 0 ? (
+        <EmptyState
+          icon={CalendarClock}
+          title="Rien à signaler dans les 30 prochains jours"
+          hint="Échéances, échéanciers de vente et échéances documentaires apparaîtront ici."
+        />
+      ) : (
+        <ul className="max-h-80 divide-y overflow-y-auto">
+          {events.map((e) => {
+            const k = AGENDA_KIND[e.kind];
+            const Icon = k?.icon ?? CalendarClock;
+            const urgent = e.severity === "URGENT";
+            const late = isPastDay(e.date);
+            return (
+              <li key={`${e.kind}-${e.id}`}>
+                <button
+                  onClick={() => k && onOpen(k.view)}
+                  title={`Ouvrir la section associée — ${fmtDate(e.date)}`}
+                  className={cn(
+                    "flex w-full items-center gap-3 px-5 py-2.5 text-left transition-colors hover:bg-secondary/60",
+                    late && "bg-destructive/5 hover:bg-destructive/10"
+                  )}
+                >
+                  <span
+                    className={cn(
+                      "flex size-7 shrink-0 items-center justify-center rounded-full border bg-secondary/60",
+                      urgent && "border-destructive/30 bg-destructive/10"
+                    )}
+                  >
+                    <Icon
+                      className={cn("size-3.5 text-muted-foreground", urgent && "text-destructive")}
+                    />
+                  </span>
+                  <span
+                    className={cn(
+                      "min-w-0 flex-1 truncate text-[13px]",
+                      urgent && "font-medium text-destructive"
+                    )}
+                  >
+                    {e.label}
+                  </span>
+                  {e.amount != null && <Money value={e.amount} short />}
+                  <span className="tnum shrink-0 text-[12px] text-muted-foreground">
+                    {fmtDate(e.date)}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </SectionCard>
   );
 }
