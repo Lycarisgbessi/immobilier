@@ -1,0 +1,215 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-cormorant), "Cormorant Garamond", Georgia, serif;
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+:root {
+  --radius: 0.625rem;
+
+  /* Palette « luxe discret » — mode clair */
+  --background: #faf8f4;
+  --foreground: #1a1a1a;
+  --card: #ffffff;
+  --card-foreground: #1a1a1a;
+  --popover: #ffffff;
+  --popover-foreground: #1a1a1a;
+  --primary: #b08d57;
+  --primary-foreground: #ffffff;
+  --secondary: #f3f0ea;
+  --secondary-foreground: #1a1a1a;
+  --muted: #f3f0ea;
+  --muted-foreground: #6b6760;
+  --accent: #f3f0ea;
+  --accent-foreground: #1a1a1a;
+  --destructive: #9b3b3b;
+  --success: #2f6b4f;
+  --warning: #a9722b;
+  --border: #e7e2d9;
+  --input: #e7e2d9;
+  --ring: #b08d57;
+  --chart-1: #b08d57;
+  --chart-2: #2f6b4f;
+  --chart-3: #a9722b;
+  --chart-4: #9b3b3b;
+  --chart-5: #6b6760;
+  --sidebar: #ffffff;
+  --sidebar-foreground: #1a1a1a;
+  --sidebar-primary: #b08d57;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #f3f0ea;
+  --sidebar-accent-foreground: #1a1a1a;
+  --sidebar-border: #e7e2d9;
+  --sidebar-ring: #b08d57;
+}
+
+.dark {
+  --background: #0f0f11;
+  --foreground: #f2efe9;
+  --card: #17171a;
+  --card-foreground: #f2efe9;
+  --popover: #1a1a1e;
+  --popover-foreground: #f2efe9;
+  --primary: #c9a66b;
+  --primary-foreground: #141414;
+  --secondary: #1f1f23;
+  --secondary-foreground: #f2efe9;
+  --muted: #1f1f23;
+  --muted-foreground: #a29e96;
+  --accent: #1f1f23;
+  --accent-foreground: #f2efe9;
+  --destructive: #d06a6a;
+  --success: #5daa84;
+  --warning: #d49a4e;
+  --border: #2a2a30;
+  --input: #2a2a30;
+  --ring: #c9a66b;
+  --chart-1: #c9a66b;
+  --chart-2: #5daa84;
+  --chart-3: #d49a4e;
+  --chart-4: #d06a6a;
+  --chart-5: #a29e96;
+  --sidebar: #121214;
+  --sidebar-foreground: #f2efe9;
+  --sidebar-primary: #c9a66b;
+  --sidebar-primary-foreground: #141414;
+  --sidebar-accent: #1f1f23;
+  --sidebar-accent-foreground: #f2efe9;
+  --sidebar-border: #2a2a30;
+  --sidebar-ring: #c9a66b;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    @apply bg-background text-foreground;
+    font-feature-settings: "cv05", "cv11";
+  }
+  ::selection {
+    background: color-mix(in srgb, var(--primary) 22%, transparent);
+  }
+  h1, h2, h3 {
+    font-family: var(--font-cormorant), "Cormorant Garamond", Georgia, serif;
+    letter-spacing: 0.01em;
+  }
+  /* Focus élégant et visible */
+  :focus-visible {
+    outline: 1.5px solid color-mix(in srgb, var(--ring) 70%, transparent);
+    outline-offset: 2px;
+  }
+}
+
+/* Chiffres tabulaires — alignement parfait des montants */
+.tnum {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+}
+
+/* Filets discrets */
+.hairline {
+  border-color: color-mix(in srgb, var(--border) 80%, transparent);
+}
+
+/* Entrées / sorties d'argent */
+.money-in { color: var(--success); }
+.money-out { color: var(--destructive); }
+
+/* Scrollbars fines et discrètes */
+::-webkit-scrollbar { width: 9px; height: 9px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--muted-foreground) 22%, transparent);
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--muted-foreground) 38%, transparent);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+* { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--muted-foreground) 22%, transparent) transparent; }
+
+/* Squelettes : shimmer très doux */
+@keyframes lux-shimmer {
+  0% { opacity: 0.55; }
+  50% { opacity: 1; }
+  100% { opacity: 0.55; }
+}
+.lux-skeleton {
+  animation: lux-shimmer 1.8s ease-in-out infinite;
+}
+
+/* Apparition sobre */
+@keyframes lux-fade-up {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.lux-fade {
+  animation: lux-fade-up 0.28s cubic-bezier(0.25, 0.6, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lux-skeleton, .lux-fade { animation: none; }
+  * { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+}
+
+/* ————— Impression (factures, reçus, rapports) ————— */
+@media print {
+  body * { visibility: hidden; }
+  .print-area, .print-area * { visibility: visible; }
+  .print-area {
+    position: absolute;
+    left: 0; top: 0;
+    width: 100%;
+    box-shadow: none !important;
+  }
+  @page { size: A4; margin: 14mm; }
+}

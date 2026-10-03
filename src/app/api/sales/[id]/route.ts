@@ -1,0 +1,63 @@
+import { NextRequest, NextResponse } from "next/server";
+import { db } from "@/lib/db";
+import { getAgencyId } from "@/lib/agency";
+import { computeAllMetrics } from "@/lib/calc";
+import { monthsBetween } from "@/lib/format";
+
+type Params = { params: Promise<{ id: string }> };
+
+/** Fiche de plus-value détaillée d'une vente */
+export async function GET(_req: NextRequest, { params }: Params) {
+  try {
+    const { id } = await params;
+    const agencyId = await getAgencyId();
+    const sale = await db.sale.findFirst({
+      where: { id, agencyId },
+      include: { property: { select: { name: true, type: true, address: true, city: true } } },
+    });
+    if (!sale) return NextResponse.json({ error: "Vente introuvable" }, { status: 404 });
+
+    const [costs, charges, payments] = await Promise.all([
+      db.cost.findMany({ where: { propertyId: sale.propertyId }, orderBy: { date: "asc" } }),
+      db.charge.findMany({ where: { propertyId: sale.propertyId }, orderBy: { date: "asc" } }),
+      db.payment.findMany({ where: { propertyId: sale.propertyId } }),
+    ]);
+
+    const gainLines: { label: string; amount: number; kind: "out" | "in" }[] = [];
+    const costsByCat = new Map<string, number>();
+    for (const c of costs) {
+      costsByCat.set(c.category, (costsByCat.get(c.category) ?? 0) + c.amount * (c.rate || 1));
+    }
+    for (const [cat, amount] of costsByCat) gainLines.push({ label: cat, amount, kind: "out" });
+    const chargesTotal = charges.reduce((s, c) => s + c.amount * (c.rate || 1), 0);
+    gainLines.push({ label: "Charges d'exploitation cumulées", amount: chargesTotal, kind: "out" });
+    gainLines.push({ label: "Prix de vente", amount: sale.salePrice, kind: "in" });
+    if (sale.fees) gainLines.push({ label: "Frais de vente", amount: sale.fees, kind: "out" });
+
+    const costsTotal = [...costsByCat.values()].reduce((s, v) => s + v, 0);
+    const costOfOwnership = costsTotal + chargesTotal;
+    const capitalGain = sale.salePrice - sale.fees - costOfOwnership;
+    const rentsCollected = payments.reduce((s, p) => s + p.amount, 0);
+    const firstDate = costs[0] ? new Date(costs[0].date) : new Date(sale.createdAt);
+    const holdingMonths = monthsBetween(firstDate, new Date(sale.saleDate));
+    const globalResult = capitalGain + rentsCollected;
+
+    return NextResponse.json({
+      sale: {
+        id: sale.id, propertyId: sale.propertyId,
+        propertyName: sale.property?.name ?? "—", buyerName: sale.buyerName,
+        buyerPhone: sale.buyerPhone, buyerEmail: sale.buyerEmail,
+        listPrice: sale.listPrice, listDate: sale.listDate, salePrice: sale.salePrice,
+        saleDate: sale.saleDate, fees: sale.fees, paymentMode: sale.paymentMode,
+        status: sale.status, notes: sale.notes,
+        capitalGain, capitalGainPct: costOfOwnership > 0 ? capitalGain / costOfOwnership : null,
+      },
+      gainLines,
+      costsTotal, chargesTotal, costOfOwnership, rentsCollected,
+      holdingMonths, globalResult,
+    });
+  } catch (e) {
+    console.error(e);
+    return NextResponse.json({ error: "Erreur de chargement" }, { status: 500 });
+  }
+}
