@@ -16,7 +16,9 @@ services:
     branch: main
     autoDeploy: true         # chaque push main = déploiement
 
-    buildCommand: npm ci --include=dev --legacy-peer-deps && npx prisma generate && npm run build
+    # npm install (et non npm ci) : résout les binaires natifs de la plateforme
+    # de build (lightningcss/swc linux-x64) absents du lockfile généré sous Windows
+    buildCommand: npm install --include=dev --legacy-peer-deps && npx prisma generate && npm run build
     # output "standalone" : server.js écoute sur $PORT injecté par Render
     startCommand: node .next/standalone/server.js
 

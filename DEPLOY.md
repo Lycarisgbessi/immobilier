@@ -26,7 +26,7 @@ Chaque `git push` sur `main` déclenche un déploiement automatique (autoDeploy)
 1. https://dashboard.render.com → **New +** → **Blueprint**.
 2. Autoriser Render sur le dépôt `Lycarisgbessi/immobilier`.
 3. Render lit `render.yaml` à la racine et pré-remplit tout :
-   - **build** : `npm ci --include=dev --legacy-peer-deps && npx prisma generate && npm run build`
+   - **build** : `npm install --include=dev --legacy-peer-deps && npx prisma generate && npm run build`
    - **start** : `node .next/standalone/server.js` (écoute sur le `$PORT` Render)
    - **health check** : `/api/bootstrap`
 4. Avant **Apply**, renseigner les variables marquées à compléter :

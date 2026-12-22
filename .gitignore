@@ -55,14 +55,15 @@ vendor-console/db/
 # typescript
 *.tsbuildinfo
 next-env.d.ts
-local-*
+# Brouillons à la racine UNIQUEMENT — /local-* ne doit pas capturer src/**/local-*.ts
+/local-*
 .claude
 .z-ai-config
 *.log
 dev.log
 dev.out.log
-test
-prompt
+/test
+/prompt
 
 server.log
 # Skills directory
