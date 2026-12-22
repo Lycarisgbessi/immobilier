@@ -27,7 +27,9 @@ Chaque `git push` sur `main` déclenche un déploiement automatique (autoDeploy)
 2. Autoriser Render sur le dépôt `Lycarisgbessi/immobilier`.
 3. Render lit `render.yaml` à la racine et pré-remplit tout :
    - **build** : `npm install --include=dev --legacy-peer-deps && npx prisma generate && npm run build`
-   - **start** : `node .next/standalone/server.js` (écoute sur le `$PORT` Render)
+   - **start** : `HOSTNAME=0.0.0.0 node .next/standalone/server.js` — écoute sur le `$PORT`
+     Render ; **HOSTNAME est forcé** car Render définit la variable avec le nom du
+     conteneur (interface non routable → 502 permanent sans ce forçage)
    - **health check** : `/api/bootstrap`
 4. Avant **Apply**, renseigner les variables marquées à compléter :
    | Variable | Valeur |

@@ -19,8 +19,10 @@ services:
     # npm install (et non npm ci) : résout les binaires natifs de la plateforme
     # de build (lightningcss/swc linux-x64) absents du lockfile généré sous Windows
     buildCommand: npm install --include=dev --legacy-peer-deps && npx prisma generate && npm run build
-    # output "standalone" : server.js écoute sur $PORT injecté par Render
-    startCommand: node .next/standalone/server.js
+    # output "standalone" : server.js écoute sur $PORT injecté par Render.
+    # ⚠️ HOSTNAME=0.0.0.0 obligatoire : Render définit HOSTNAME avec le nom du
+    # conteneur (interface non routable) — sans forçage, 502 permanent.
+    startCommand: HOSTNAME=0.0.0.0 node .next/standalone/server.js
 
     healthCheckPath: /api/bootstrap
     envVars:
