@@ -1,10 +1,21 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { getScope } from "@/lib/agency";
+import { getScope, assertUnlocked, PeriodLockedError } from "@/lib/agency";
 import { getSessionUser, isStaff } from "@/lib/auth";
 import { writeAudit } from "@/lib/audit";
+import { parseFlexibleDate } from "@/lib/validate";
 
 const SEVERITIES = ["LOW", "MEDIUM", "HIGH", "URGENT"];
+
+function lockedResponse(e: unknown): NextResponse | null {
+  if (e instanceof PeriodLockedError) {
+    return NextResponse.json(
+      { error: e.message, code: "PERIOD_LOCKED", lockedUntil: e.lockedUntil.toISOString() },
+      { status: 409 }
+    );
+  }
+  return null;
+}
 
 /** Interventions / incidents — cloisonnées au périmètre propriétaire le cas échéant. */
 export async function GET(req: NextRequest) {
@@ -24,7 +35,8 @@ export async function GET(req: NextRequest) {
         ...(propertyId ? { propertyId } : {}),
         ...ownerFilter,
       },
-      orderBy: [{ status: "asc" }, { reportedAt: "desc" }],
+      // Tri chronologique (le tri alphabétique sur status plaçait CANCELLED en tête)
+      orderBy: { reportedAt: "desc" },
       include: {
         property: { select: { name: true, ownerId: true, parent: { select: { ownerId: true } } } },
         lease: { select: { tenant: { select: { name: true } } } },
@@ -70,9 +82,17 @@ export async function POST(req: NextRequest) {
       if (!lease) return NextResponse.json({ error: "Bail introuvable" }, { status: 404 });
     }
     const severity = SEVERITIES.includes(body.severity) ? body.severity : "MEDIUM";
-    const reportedAt = body.reportedAt ? new Date(body.reportedAt) : new Date();
+    const reportedAt = parseFlexibleDate(body.reportedAt) ?? new Date();
     if (!Number.isFinite(reportedAt.getTime())) {
       return NextResponse.json({ error: "Date invalide" }, { status: 400 });
+    }
+    // Verrouillage de période : pas de déclaration antidatée avant lockedUntil
+    try {
+      await assertUnlocked(reportedAt);
+    } catch (e) {
+      const lr = lockedResponse(e);
+      if (lr) return lr;
+      throw e;
     }
 
     const incident = await db.incident.create({

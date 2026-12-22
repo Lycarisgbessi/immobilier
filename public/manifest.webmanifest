@@ -1,0 +1,16 @@
+{
+  "name": "Domaine — Gestion immobilière",
+  "short_name": "Domaine",
+  "description": "Gestion patrimoniale offline-first — chaque bien, son histoire, sa valeur.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FAF8F4",
+  "theme_color": "#B08D57",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    }
+  ]
+}

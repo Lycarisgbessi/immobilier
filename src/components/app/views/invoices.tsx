@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import { apiGet, apiPost, apiPatch } from "@/lib/client";
 import type { InvoiceItem, Agency } from "@/lib/types";
 import { INVOICE_TYPES, INVOICE_STATUS, INVOICE_STATUS_TONE, label } from "@/lib/constants";
-import { fmtDate, fmtDateLong, fmtMoney } from "@/lib/format";
+import { fmtDate, fmtDateLong, fmtMoney, toInputDate } from "@/lib/format";
 import {
   KpiCard, PageHeader, SectionCard, Money, StatusBadge,
   Field, inputCls, useCanWrite,
@@ -220,7 +220,7 @@ export function InvoicesView() {
           <select
             value={typeFilter}
             onChange={(e) => setTypeFilter(e.target.value)}
-            className={`"h-8 rounded-md border border-input bg-background px-2.5 text-[12.5px] focus-visible:outline-none focus-visible:border-primary/60 w-44" text-[12.5px]`}
+            className={`h-8 rounded-md border border-input bg-background px-2.5 text-[12.5px] focus-visible:outline-none focus-visible:border-primary/60 w-44 text-[12.5px]`}
             aria-label="Filtrer par type"
           >
             <option value="">Tous les types</option>
@@ -231,7 +231,7 @@ export function InvoicesView() {
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className={`"h-8 rounded-md border border-input bg-background px-2.5 text-[12.5px] focus-visible:outline-none focus-visible:border-primary/60 w-44" text-[12.5px]`}
+            className={`h-8 rounded-md border border-input bg-background px-2.5 text-[12.5px] focus-visible:outline-none focus-visible:border-primary/60 w-44 text-[12.5px]`}
             aria-label="Filtrer par statut"
           >
             <option value="">Tous les statuts</option>
@@ -304,7 +304,9 @@ function NewInvoiceDialog({
 }) {
   const qc = useQueryClient();
   const [type, setType] = React.useState<string>("PROFORMA");
-  const [date, setDate] = React.useState(() => new Date().toISOString().slice(0, 10));
+  // toInputDate : « aujourd'hui » calculé en heure locale (toISOString est en UTC
+  // et donne la veille près de minuit sur les fuseaux positifs)
+  const [date, setDate] = React.useState(() => toInputDate(new Date()));
   const [clientName, setClientName] = React.useState("");
   const [notes, setNotes] = React.useState("");
   const [lines, setLines] = React.useState<DraftLine[]>([{ label: "", qty: "1", unitPrice: "" }]);
@@ -330,12 +332,19 @@ function NewInvoiceDialog({
 
   const reset = () => {
     setType("PROFORMA");
-    setDate(new Date().toISOString().slice(0, 10));
+    setDate(toInputDate(new Date()));
     setClientName("");
     setNotes("");
     setLines([{ label: "", qty: "1", unitPrice: "" }]);
     setChargeIds(new Set());
   };
+
+  // Réinitialisation à CHAQUE ouverture (pas seulement après un succès) :
+  // un brouillon annulé ne réapparaît pas à la réouverture.
+  React.useEffect(() => {
+    if (open) reset();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   const toggleCharge = (id: string) =>
     setChargeIds((prev) => {

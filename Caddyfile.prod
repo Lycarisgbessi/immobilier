@@ -1,0 +1,27 @@
+# ————— Production HTTPS — renommer Caddyfile.prod → Caddyfile sur le serveur —————
+# Remplacez VOTRE-DOMAINE par le domaine pointant vers ce serveur (A/AAAA record).
+# Caddy obtient et renouvelle automatiquement le certificat Let's Encrypt.
+# Le cookie de session est `secure` en production : HTTPS est obligatoire
+# (ne pas définir COOKIE_SECURE=false sauf réseau interne de confiance).
+#
+#   caddy run --config Caddyfile
+
+VOTRE-DOMAINE {
+	encode gzip
+
+	# Application Next.js (conteneur ou process local)
+	reverse_proxy localhost:3000 {
+		header_up Host {host}
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Real-IP {remote_host}
+	}
+
+	# En-têtes de secours (next.config.ts les pose déjà côté Next)
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-X-Powered-By
+	}
+}

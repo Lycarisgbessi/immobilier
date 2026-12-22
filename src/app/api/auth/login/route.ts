@@ -1,24 +1,38 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getAgencyId } from "@/lib/agency";
-import { hashPassword, verifyPassword } from "@/lib/auth";
+import {
+  SESSION_COOKIE,
+  equalizeLoginTiming,
+  hashPassword,
+  sessionCookieOptions,
+  sessionCookieValue,
+  verifyPassword,
+} from "@/lib/auth";
 import { writeAudit } from "@/lib/audit";
+import { BusinessError } from "@/lib/errors";
 
 /**
  * Connexion — mot de passe vérifié via scrypt (lib/auth).
- * Migration transparente : si le mot de passe est encore stocké en clair
- * ("legacy") et qu'il est valide, il est re-hashé et persisté.
- * L'échec renvoie un 401 générique : on ne révèle pas si l'email existe.
+ * - Migration transparente : mot de passe "legacy" (en clair) re-hashé.
+ * - Cookie de session `id.version` : secure en HTTPS, révocable en masse
+ *   via User.sessionVersion (incrémentée à chaque changement de mot de passe).
+ * - Échec → 401 générique ; vérification factice quand l'email est inconnu
+ *   afin que le temps de réponse ne permette pas d'énumérer les comptes.
  */
 export async function POST(req: NextRequest) {
   try {
     const { email, password } = await req.json();
-    await getAgencyId(); // amorçage du jeu de démo si base vide
-    const user = await db.user.findUnique({
-      where: { email: String(email ?? "").toLowerCase().trim() },
-    });
-    const check = user ? verifyPassword(String(password ?? ""), user.password) : "fail";
-    if (!user || check === "fail") {
+    await getAgencyId(); // amorçage du jeu de démo si base vide (désactivable)
+    const normalizedEmail = String(email ?? "").toLowerCase().trim();
+    const plain = String(password ?? "");
+    const user = await db.user.findUnique({ where: { email: normalizedEmail } });
+    if (!user) {
+      equalizeLoginTiming(plain);
+      return NextResponse.json({ error: "Identifiants invalides" }, { status: 401 });
+    }
+    const check = verifyPassword(plain, user.password);
+    if (check === "fail") {
       return NextResponse.json({ error: "Identifiants invalides" }, { status: 401 });
     }
     if (!user.active) {
@@ -28,20 +42,30 @@ export async function POST(req: NextRequest) {
       // Ancien mot de passe en clair valide → hashage et persistance (migration transparente)
       await db.user.update({
         where: { id: user.id },
-        data: { password: hashPassword(String(password)) },
+        data: { password: hashPassword(plain) },
       });
     }
+    // Télémétrie SaaS : dernière connexion de l'agence
+    await db.agency
+      .update({ where: { id: user.agencyId }, data: { lastLoginAt: new Date() } })
+      .catch(() => {});
     const res = NextResponse.json({
       user: { id: user.id, name: user.name, email: user.email, role: user.role },
     });
-    res.cookies.set("dm_uid", user.id, {
-      httpOnly: true, sameSite: "lax", path: "/", maxAge: 60 * 60 * 24 * 30,
-    });
+    res.cookies.set(
+      SESSION_COOKIE,
+      sessionCookieValue(user.id, user.sessionVersion),
+      sessionCookieOptions(60 * 60 * 24 * 30)
+    );
     await writeAudit(db, {
       action: "LOGIN", entity: "User", entityId: user.id, label: user.email,
     });
     return res;
   } catch (e) {
+    // Licence verrouillée (édition Bureau) → 423 explicite
+    if (e instanceof BusinessError) {
+      return NextResponse.json({ error: e.message, code: "LICENSE" }, { status: e.status });
+    }
     console.error(e);
     return NextResponse.json({ error: "Erreur de connexion" }, { status: 500 });
   }

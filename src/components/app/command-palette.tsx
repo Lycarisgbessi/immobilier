@@ -4,6 +4,7 @@
 import * as React from "react";
 import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from "@/components/ui/command";
 import { apiGet } from "@/lib/client";
+import { useQuery } from "@tanstack/react-query";
 import { useApp, type ViewKey } from "@/lib/store";
 import type { SearchHit } from "@/app/api/search/route";
 import {
@@ -11,7 +12,7 @@ import {
   Receipt, Landmark, FolderOpen, BarChart3, Sparkles, Settings, Plus, Search, Wrench,
 } from "lucide-react";
 
-const NAV: { view: ViewKey; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+const NAV: { view: ViewKey; label: string; icon: React.ComponentType<{ className?: string }>; staffOnly?: boolean }[] = [
   { view: "dashboard", label: "Aller au tableau de bord", icon: LayoutDashboard },
   { view: "properties", label: "Aller aux biens", icon: Building2 },
   { view: "tenants", label: "Aller aux locataires", icon: Users },
@@ -21,7 +22,7 @@ const NAV: { view: ViewKey; label: string; icon: React.ComponentType<{ className
   { view: "sales", label: "Aller aux ventes", icon: Tag },
   { view: "charges", label: "Aller aux charges & dépenses", icon: Receipt },
   { view: "incidents", label: "Aller aux interventions", icon: Wrench },
-  { view: "finances", label: "Aller aux finances", icon: Landmark },
+  { view: "finances", label: "Aller aux finances", icon: Landmark, staffOnly: true },
   { view: "documents", label: "Aller aux documents", icon: FolderOpen },
   { view: "reports", label: "Aller aux rapports", icon: BarChart3 },
   { view: "ai", label: "Aller à l'assistant IA", icon: Sparkles },
@@ -44,6 +45,13 @@ export function CommandPalette() {
   const [query, setQuery] = React.useState("");
   const [hits, setHits] = React.useState<SearchHit[]>([]);
   const [loading, setLoading] = React.useState(false);
+  // Cloisonnement : la navigation « Finances » est réservée au personnel
+  const { data: sessionData } = useQuery({
+    queryKey: ["session"],
+    queryFn: () => apiGet<{ user: { isStaff?: boolean } | null }>("/api/auth/session"),
+    staleTime: 30_000,
+  });
+  const isStaff = sessionData?.user?.isStaff !== false;
 
   React.useEffect(() => {
     const down = (e: KeyboardEvent) => {
@@ -147,6 +155,7 @@ export function CommandPalette() {
           </CommandGroup>
         )}
         <CommandSeparator />
+        {isStaff && (
         <CommandGroup heading="Créer">
           <CommandItem
             value="créer un bien"
@@ -171,9 +180,10 @@ export function CommandPalette() {
             Créer un locataire
           </CommandItem>
         </CommandGroup>
+        )}
         <CommandSeparator />
         <CommandGroup heading="Navigation">
-          {NAV.map((n) => (
+          {NAV.filter((n) => isStaff || !n.staffOnly).map((n) => (
             <CommandItem
               key={n.view}
               value={n.label}

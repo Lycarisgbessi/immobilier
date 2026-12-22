@@ -1,0 +1,60 @@
+// Base de l'ÉDITEUR — registre des licences et installations clients.
+// ⚠ À déployer sur une base DÉDIÉE à l'éditeur (projet Neon séparé) —
+// jamais sur la base d'une installation client.
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("VENDOR_DATABASE_URL")
+}
+
+model License {
+  id        String       @id @default(cuid())
+  key       String       @unique
+  label     String
+  seats     Int          @default(2)
+  status    String       @default("ACTIVE") // ACTIVE | REVOKED
+  expiresAt DateTime?
+  createdAt DateTime     @default(now())
+  activations Activation[]
+  heartbeats  Heartbeat[]
+}
+
+model Activation {
+  id           String   @id @default(cuid())
+  licenseId    String
+  license      License  @relation(fields: [licenseId], references: [id])
+  installId    String   @unique
+  agencyName   String
+  contactName  String?
+  contactPhone String?
+  contactEmail String?
+  fingerprint  String
+  osInfo       String?
+  firstIp      String?
+  activatedAt  DateTime @default(now())
+  lastSeen     DateTime?
+  lastVersion  String?
+  lastIp       String?
+  userCount    Int?
+  activityAt   DateTime?
+  blocked      Boolean  @default(false)
+  heartbeats   Heartbeat[]
+}
+
+model Heartbeat {
+  id           String     @id @default(cuid())
+  activationId String
+  activation   Activation @relation(fields: [activationId], references: [id])
+  licenseId    String
+  license      License    @relation(fields: [licenseId], references: [id])
+  version      String
+  userCount    Int?
+  activityAt   DateTime?
+  ip           String?
+  createdAt    DateTime   @default(now())
+
+  @@index([activationId, createdAt])
+}

@@ -3,6 +3,9 @@ import { db } from "@/lib/db";
 import { getAgencyId, assertUnlocked, PeriodLockedError } from "@/lib/agency";
 import { getSessionUser, isStaff } from "@/lib/auth";
 import { writeAudit } from "@/lib/audit";
+import { BusinessError } from "@/lib/errors";
+import { parseFlexibleDate } from "@/lib/validate";
+import { transaction, createTxWithBalance, deleteTxWithBalance } from "@/lib/treasury";
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -44,10 +47,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
       if (installment.status === "PAID") {
         return NextResponse.json({ error: "Échéance déjà encaissée" }, { status: 409 });
       }
-      const date = body.date ? new Date(body.date) : new Date();
-      if (!Number.isFinite(date.getTime())) {
-        return NextResponse.json({ error: "Date invalide" }, { status: 400 });
-      }
+      const date = parseFlexibleDate(body.date) ?? new Date();
       try {
         await assertUnlocked(date);
       } catch (e) {
@@ -58,35 +58,25 @@ export async function PATCH(req: NextRequest, { params }: Params) {
       const label =
         `Encaissement vente — ${installment.sale.property.name}` +
         (installment.label ? ` (${installment.label})` : "");
-      const result = await db.$transaction(async (tx) => {
-        const txRow = await tx.tx.create({
-          data: {
-            agencyId,
-            propertyId: installment.sale.propertyId,
-            accountId: body.accountId || null,
-            type: "IN",
-            category: "VENTE",
-            label,
-            amount: installment.amount,
-            currency: "GNF",
-            date,
-            refType: "SALE",
-            refId: installment.saleId,
-            notes:
-              [body.reference ? `Réf. ${body.reference}` : null, body.notes || null]
-                .filter(Boolean)
-                .join(" — ") || null,
-          },
+      const result = await transaction(db, async (tx) => {
+        // Encaissement + solde du compte — helper unique (compte validé, 404 sinon)
+        const txRow = await createTxWithBalance(tx, {
+          agencyId,
+          propertyId: installment.sale.propertyId,
+          accountId: body.accountId ? String(body.accountId) : null,
+          type: "IN",
+          category: "VENTE",
+          label,
+          amount: installment.amount,
+          currency: "GNF",
+          date,
+          refType: "SALE",
+          refId: installment.saleId,
+          notes:
+            [body.reference ? `Réf. ${String(body.reference).slice(0, 120)}` : null, body.notes ? String(body.notes).slice(0, 500) : null]
+              .filter(Boolean)
+              .join(" — ") || null,
         });
-        if (body.accountId) {
-          const account = await tx.account.findFirst({ where: { id: body.accountId, agencyId } });
-          if (account) {
-            await tx.account.update({
-              where: { id: account.id },
-              data: { balance: { increment: installment.amount } },
-            });
-          }
-        }
         return tx.saleInstallment.update({
           where: { id: installment.id },
           data: { status: "PAID", paidAt: date, txId: txRow.id },
@@ -106,15 +96,9 @@ export async function PATCH(req: NextRequest, { params }: Params) {
       if (installment.status !== "PAID" || !installment.txId) {
         return NextResponse.json({ error: "Cette échéance n'est pas encaissée" }, { status: 409 });
       }
-      await db.$transaction(async (tx) => {
-        const txRow = await tx.tx.findFirst({ where: { id: installment.txId!, agencyId } });
-        if (txRow?.accountId) {
-          await tx.account.update({
-            where: { id: txRow.accountId },
-            data: { balance: { decrement: txRow.amount } },
-          });
-        }
-        if (txRow) await tx.tx.delete({ where: { id: txRow.id } });
+      await transaction(db, async (tx) => {
+        // Suppression du mouvement + restauration du solde (helper unique)
+        await deleteTxWithBalance(tx, { agencyId, id: installment.txId! });
         await tx.saleInstallment.update({
           where: { id: installment.id },
           data: { status: "PLANNED", paidAt: null, txId: null },
@@ -138,8 +122,8 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     }
     const data: { dueDate?: Date; amount?: number; label?: string | null } = {};
     if (body.dueDate !== undefined) {
-      const d = new Date(body.dueDate);
-      if (!Number.isFinite(d.getTime())) {
+      const d = parseFlexibleDate(body.dueDate);
+      if (!d) {
         return NextResponse.json({ error: "Date invalide" }, { status: 400 });
       }
       data.dueDate = d;
@@ -148,6 +132,20 @@ export async function PATCH(req: NextRequest, { params }: Params) {
       const a = Number(body.amount);
       if (!Number.isFinite(a) || a <= 0) {
         return NextResponse.json({ error: "Montant invalide" }, { status: 400 });
+      }
+      // La somme planifiée ne peut pas dépasser le prix de vente
+      const others = await db.saleInstallment.aggregate({
+        where: { saleId: installment.saleId, agencyId, id: { not: installment.id } },
+        _sum: { amount: true },
+      });
+      const plannedOthers = others._sum.amount ?? 0;
+      if (plannedOthers + a > installment.sale.salePrice) {
+        return NextResponse.json(
+          {
+            error: `Montant refusé : la somme planifiée dépasserait le prix de vente (déjà planifié ${plannedOthers.toLocaleString("fr-FR")} GNF sur ${installment.sale.salePrice.toLocaleString("fr-FR")} GNF).`,
+          },
+          { status: 409 }
+        );
       }
       data.amount = a;
     }

@@ -84,7 +84,9 @@ export async function GET() {
     });
     return NextResponse.json({ alerts, count: alerts.length });
   } catch (e) {
-    console.error(e);
-    return NextResponse.json({ alerts: [], count: 0 });
+    // Les alertes (retards, documents expirés) sont critiques : une erreur
+    // serveur ne doit PAS se disguiser en « aucune alerte ».
+    console.error("[alerts]", e);
+    return NextResponse.json({ error: "Erreur de chargement des alertes" }, { status: 500 });
   }
 }

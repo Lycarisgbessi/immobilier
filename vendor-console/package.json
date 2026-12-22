@@ -1,0 +1,16 @@
+{
+  "name": "domaine-vendor-console",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Console éditeur : licences, activations, télémétrie des installations Domaine",
+  "scripts": {
+    "setup": "prisma generate && prisma db push",
+    "start": "node server.cjs"
+  },
+  "dependencies": {
+    "@prisma/client": "^6.11.1"
+  },
+  "devDependencies": {
+    "prisma": "^6.11.1"
+  }
+}

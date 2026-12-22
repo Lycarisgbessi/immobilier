@@ -3,6 +3,8 @@ import { db } from "@/lib/db";
 import { getAgencyId, assertUnlocked, PeriodLockedError } from "@/lib/agency";
 import { getSessionUser, isStaff } from "@/lib/auth";
 import { writeAudit } from "@/lib/audit";
+import { BusinessError } from "@/lib/errors";
+import { transaction, deleteTxWithBalance } from "@/lib/treasury";
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -33,7 +35,7 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
     const { id } = await params;
     const agencyId = await getAgencyId();
     const tx = await db.tx.findFirst({ where: { id, agencyId } });
-    if (!tx) return NextResponse.json({ error: "Mouvement introuvable" }, { status: 404 });
+    if (!tx) throw new BusinessError("Mouvement introuvable", 404);
 
     // Verrouillage de période : on ne supprime pas un mouvement d'une période clôturée
     try {
@@ -44,15 +46,9 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
       throw e;
     }
 
-    await db.$transaction(async (t) => {
-      // Les mouvements liés à des opérations (loyer, coût, charge, vente) sont traçables mais supprimables en démo
-      await t.tx.delete({ where: { id } });
-      if (tx.accountId) {
-        await t.account.update({
-          where: { id: tx.accountId },
-          data: { balance: { decrement: tx.type === "IN" ? tx.amount : -tx.amount } },
-        });
-      }
+    await transaction(db, async (t) => {
+      // Suppression avec restauration du solde du compte (helper unique)
+      await deleteTxWithBalance(t, { agencyId, id: tx.id });
     });
     await writeAudit(db, {
       action: "DELETE",
@@ -65,6 +61,9 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
   } catch (e) {
     const lr = lockedResponse(e);
     if (lr) return lr;
+    if (e instanceof BusinessError) {
+      return NextResponse.json({ error: e.message }, { status: e.status });
+    }
     console.error(e);
     return NextResponse.json({ error: "Erreur de suppression" }, { status: 500 });
   }

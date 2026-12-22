@@ -186,6 +186,11 @@ export function DocumentsView() {
     }
   }
 
+  // Seuls les types sûrs sont ouverts dans un onglet ; le serveur (415) ne sert
+  // déjà que des images/PDF — ce contrôle neutralise tout contenu historique
+  // non conforme et bloque toute exécution de script via blob:.
+  const SAFE_PREVIEW_MIME = /^(image\/(?:png|jpe?g|webp|gif)|application\/pdf)$/;
+
   async function previewDoc(id: string) {
     try {
       const res = await apiGet<{ dataUrl: string; mimeType?: string | null; fileName?: string | null }>(
@@ -194,14 +199,25 @@ export function DocumentsView() {
       const [meta, b64] = res.dataUrl.split(",");
       const mime =
         res.mimeType || meta?.split(";")[0]?.split(":")[1] || "application/octet-stream";
+      if (!SAFE_PREVIEW_MIME.test(mime)) {
+        toast.info("Type de fichier non affichable dans l'application.");
+        return;
+      }
       const byteString = atob(b64);
       const ab = new ArrayBuffer(byteString.length);
       const ia = new Uint8Array(ab);
       for (let i = 0; i < byteString.length; i++) ia[i] = byteString.charCodeAt(i);
       const blob = new Blob([ab], { type: mime });
-      window.open(URL.createObjectURL(blob), "_blank");
-    } catch {
-      toast.info("Fichier non stocké en démo — métadonnées seules.");
+      const url = URL.createObjectURL(blob);
+      // noopener : l'onglet ouvert ne peut pas manipuler window.opener
+      window.open(url, "_blank", "noopener,noreferrer");
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (e) {
+      toast.info(
+        e instanceof Error && e.message.includes("non autorisé")
+          ? e.message
+          : "Fichier non stocké en démo — métadonnées seules."
+      );
     }
   }
 
@@ -388,7 +404,7 @@ export function DocumentsView() {
             {file ? file.name : "Glisser un fichier ici ou cliquer pour parcourir"}
           </span>
           <span className="text-[11.5px] text-muted-foreground">
-            PDF, image, Word, Excel — au-delà de 1,1 Mo, seules les métadonnées sont conservées
+            PDF ou image (jpeg, png, webp, gif) — au-delà de 1,1 Mo, seules les métadonnées sont conservées
           </span>
           <input type="file" className="hidden" onChange={(e) => pickFile(e.target.files?.[0] ?? null)} />
         </label>
@@ -442,7 +458,7 @@ export function DocumentsView() {
           <select
             value={catFilter}
             onChange={(e) => setCatFilter(e.target.value)}
-            className={`"h-8 rounded-md border border-input bg-background px-2.5 text-[12.5px] focus-visible:outline-none focus-visible:border-primary/60 w-48" text-[12.5px]`}
+            className={`h-8 rounded-md border border-input bg-background px-2.5 text-[12.5px] focus-visible:outline-none focus-visible:border-primary/60 w-48 text-[12.5px]`}
             aria-label="Filtrer par catégorie"
           >
             <option value="">Toutes les catégories</option>
@@ -453,7 +469,7 @@ export function DocumentsView() {
           <select
             value={propFilter}
             onChange={(e) => setPropFilter(e.target.value)}
-            className={`"h-8 rounded-md border border-input bg-background px-2.5 text-[12.5px] focus-visible:outline-none focus-visible:border-primary/60 w-48" text-[12.5px]`}
+            className={`h-8 rounded-md border border-input bg-background px-2.5 text-[12.5px] focus-visible:outline-none focus-visible:border-primary/60 w-48 text-[12.5px]`}
             aria-label="Filtrer par bien"
           >
             <option value="">Tous les biens</option>

@@ -1,0 +1,485 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url       = env("DATABASE_URL")
+}
+
+// ————————————————————————————————————————————————————————————
+// Multi-tenant : chaque table porte un agencyId (isolation par agence)
+// Montants : Float (SQLite) — GNF sans décimales à l'affichage
+// Énumérations : String — JSON : String sérialisé
+// ————————————————————————————————————————————————————————————
+
+model Agency {
+  id             String    @id @default(cuid())
+  name           String
+  monogram       String    @default("IA")
+  accentColor    String    @default("#B08D57")
+  currency       String    @default("GNF")
+  address        String?
+  phone          String?
+  email          String?
+  legalMentions  String?
+  invoicePrefix  String    @default("FA")
+  receiptPrefix  String    @default("QU")
+  invoiceCounter Int       @default(0) // compteur de numérotation quittances/factures (recalable en paramètres)
+  auditRetentionDays Int   @default(365) // rétention du journal d'audit (0 = pas de purge automatique)
+  lockedUntil    DateTime? // verrouillage de période : aucune écriture financière avant cette date
+
+  // SMTP — envoi d'e-mails (code de réinitialisation…). Vide = fonctionnalités
+  // e-mail désactivées (mode manuel : le code est transmis par l'agence).
+  smtpHost    String?
+  smtpPort    Int?
+  smtpUser    String?
+  smtpPass    String? // write-only : jamais renvoyé par l'API
+  smtpFrom    String?
+  smtpSecure  Boolean @default(true)
+
+  createdAt      DateTime  @default(now())
+
+  auditLogs AuditLog[]
+  passwordResets PasswordReset[]
+  propertyPhotos PropertyPhoto[]
+  saleInstallments SaleInstallment[]
+  incidents Incident[]
+
+  users      User[]
+  owners     Owner[]
+  properties Property[]
+  tenants    Tenant[]
+  leases     Lease[]
+  dues       Due[]
+  payments   Payment[]
+  invoices   Invoice[]
+  sales      Sale[]
+  txs        Tx[]
+  accounts   Account[]
+  taxes      Tax[]
+  fxRates    FxRate[]
+  docs       Doc[]
+  costs      Cost[]
+  charges    Charge[]
+}
+
+model User {
+  id        String   @id @default(cuid())
+  agencyId  String
+  agency    Agency   @relation(fields: [agencyId], references: [id])
+  ownerId   String?
+  owner     Owner?   @relation(fields: [ownerId], references: [id]) // cloisonnement : un OWNER ne voit que son périmètre
+  name      String
+  email     String   @unique
+  password  String   // stocké HASHÉ (scrypt) — jamais en clair, jamais de valeur par défaut
+  role          String   @default("MANAGER") // SUPERADMIN | ADMIN | OWNER | MANAGER | ACCOUNTANT
+  active        Boolean  @default(true)
+  // Version de session : incrémentée à chaque changement de mot de passe —
+  // invalide tous les cookies de session émis avant (révocation immédiate).
+  sessionVersion Int     @default(0)
+  createdAt     DateTime @default(now())
+
+  passwordResets PasswordReset[]
+}
+
+// Demande de réinitialisation de mot de passe (sans service e-mail : le code
+// est transmis par l'agence, visible dans Paramètres → Sécurité)
+model PasswordReset {
+  id        String    @id @default(cuid())
+  agencyId  String
+  agency    Agency    @relation(fields: [agencyId], references: [id])
+  userId    String
+  user      User      @relation(fields: [userId], references: [id])
+  token     String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([agencyId, usedAt])
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  agencyId  String
+  agency    Agency   @relation(fields: [agencyId], references: [id])
+  userId    String?
+  userName  String?
+  action    String // CREATE | UPDATE | DELETE | LOGIN | LOGOUT | PAYMENT | STATUS | EXPORT | LOCK
+  entity    String // Property | Lease | Payment | ...
+  entityId  String?
+  label     String? // libellé lisible du sujet
+  details   String? // JSON libre
+  createdAt DateTime @default(now())
+
+  @@index([agencyId, createdAt])
+}
+
+model Owner {
+  id         String     @id @default(cuid())
+  agencyId   String
+  agency     Agency     @relation(fields: [agencyId], references: [id])
+  name       String
+  type       String     @default("INDIVIDUAL") // INDIVIDUAL | COMPANY
+  email      String?
+  phone      String?
+  address    String?
+  notes      String?
+  createdAt  DateTime   @default(now())
+  properties Property[]
+  users      User[]
+}
+
+model Property {
+  id              String     @id @default(cuid())
+  agencyId        String
+  agency          Agency     @relation(fields: [agencyId], references: [id])
+  ownerId         String?
+  owner           Owner?     @relation(fields: [ownerId], references: [id])
+  parentId        String?
+  parent          Property?  @relation("tree", fields: [parentId], references: [id])
+  children        Property[] @relation("tree")
+  name            String
+  reference       String?
+  type            String     @default("APARTMENT") // LAND|VILLA|HOUSE|BUILDING|APARTMENT|OFFICE|SHOP|WAREHOUSE|OTHER
+  customType      String?
+  address         String?
+  city            String?
+  gpsLat          Float?
+  gpsLng          Float?
+  areaSqm         Float?
+  rooms           Int?
+  level           Int? // étage pour les unités
+  description     String?
+  photoUrl        String?
+  purpose         String     @default("PENDING") // SALE|RENTAL|PERSONAL|PENDING
+  status          String     @default("AVAILABLE") // ACQUIRING|CONSTRUCTION|AVAILABLE|RENTED|PARTIALLY_RENTED|FOR_SALE|SOLD|WORKS
+  acquisitionMode String? // PURCHASE|CONSTRUCTION|INHERITANCE|GIFT|OTHER
+  targetRent      Float?
+  currentValue    Float?
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  docs       Doc[]
+  costs      Cost[]
+  charges    Charge[]
+  leases     Lease[]
+  dues       Due[]
+  payments   Payment[]
+  invoices   Invoice[]
+  sales      Sale[]
+  txs        Tx[]
+  photos     PropertyPhoto[]
+  incidents  Incident[]
+}
+
+// Galerie photos d'un bien (fichiers légers stockés inline, redimensionnés côté client)
+model PropertyPhoto {
+  id         String   @id @default(cuid())
+  agencyId   String
+  agency     Agency   @relation(fields: [agencyId], references: [id])
+  propertyId String
+  property   Property @relation(fields: [propertyId], references: [id])
+  dataUrl    String
+  caption    String?
+  sort       Int      @default(0)
+  createdAt  DateTime @default(now())
+
+  @@index([propertyId, sort])
+}
+
+model Doc {
+  id         String    @id @default(cuid())
+  agencyId   String
+  agency     Agency    @relation(fields: [agencyId], references: [id])
+  propertyId String?
+  property   Property? @relation(fields: [propertyId], references: [id])
+  name       String
+  category   String    @default("OTHER")
+  fileName   String?
+  mimeType   String?
+  size       Int?
+  dataUrl    String? // fichiers légers stockés inline (démo)
+  docDate    DateTime?
+  expiryDate DateTime?
+  tags       String?
+  comment    String?
+  createdAt  DateTime  @default(now())
+}
+
+model Cost {
+  id         String   @id @default(cuid())
+  agencyId   String
+  agency     Agency   @relation(fields: [agencyId], references: [id])
+  propertyId String
+  property   Property @relation(fields: [propertyId], references: [id])
+  category   String   @default("OTHER") // PURCHASE|NOTARY|REGISTRATION|AGENCY|LAND|CONSTRUCTION|MATERIALS|LABOR|ARCHITECT|PERMIT|RENOVATION|FINANCING|OTHER
+  label      String
+  amount     Float
+  currency   String   @default("GNF")
+  rate       Float    @default(1) // taux vers devise de référence
+  date       DateTime
+  vendor     String?
+  notes      String?
+  createdAt  DateTime @default(now())
+}
+
+model Charge {
+  id         String   @id @default(cuid())
+  agencyId   String
+  agency     Agency   @relation(fields: [agencyId], references: [id])
+  propertyId String
+  property   Property @relation(fields: [propertyId], references: [id])
+  category   String   @default("OTHER") // SECURITY|GENERATOR|MAINTENANCE|REPAIR|WATER|ELECTRICITY|INTERNET|INSURANCE|TAXES|CLEANING|GARDEN|MANAGEMENT|SYNDIC|OTHER
+  label      String
+  amount     Float
+  currency   String   @default("GNF")
+  rate       Float    @default(1)
+  frequency  String   @default("ONE_TIME") // ONE_TIME|MONTHLY|QUARTERLY|YEARLY
+  date       DateTime
+  paidBy     String   @default("OWNER") // OWNER|TENANT
+  rebillable Boolean  @default(false)
+  status     String   @default("PAID") // TO_PAY|PAID
+  supplier   String?
+  budget     Float?
+  notes      String?
+  createdAt  DateTime @default(now())
+}
+
+model Tenant {
+  id         String   @id @default(cuid())
+  agencyId   String
+  agency     Agency   @relation(fields: [agencyId], references: [id])
+  name       String
+  type       String   @default("INDIVIDUAL") // INDIVIDUAL | COMPANY
+  email      String?
+  phone      String?
+  idNumber   String?
+  profession String?
+  employer   String?
+  guarantor  String?
+  address    String?
+  notes      String?
+  createdAt  DateTime @default(now())
+
+  leases Lease[]
+}
+
+model Lease {
+  id              String    @id @default(cuid())
+  agencyId        String
+  agency          Agency    @relation(fields: [agencyId], references: [id])
+  propertyId      String
+  property        Property  @relation(fields: [propertyId], references: [id])
+  tenantId        String
+  tenant          Tenant    @relation(fields: [tenantId], references: [id])
+  startDate       DateTime
+  endDate         DateTime
+  renewal         String    @default("TACIT") // TACIT | FIXED
+  rentAmount      Float
+  chargesAmount   Float     @default(0)
+  currency        String    @default("GNF")
+  frequency       String    @default("MONTHLY") // MONTHLY|QUARTERLY|YEARLY
+  dueDay          Int       @default(1)
+  deposit         Float     @default(0)
+  advance         Float     @default(0)
+  chargesIncluded Boolean   @default(false)
+  clauses         String?
+  status          String    @default("ACTIVE") // DRAFT|ACTIVE|TO_RENEW|TERMINATED|ENDED
+  depositReturnedAt DateTime? // caution restituée (Tx OUT générée au moment de la restitution)
+  notes           String?
+  createdAt       DateTime  @default(now())
+
+  dues     Due[]
+  payments Payment[]
+  invoices Invoice[]
+
+  incidents Incident[]
+}
+
+model Due {
+  id         String    @id @default(cuid())
+  agencyId   String
+  agency     Agency    @relation(fields: [agencyId], references: [id])
+  leaseId    String
+  lease      Lease     @relation(fields: [leaseId], references: [id])
+  propertyId String?
+  property   Property? @relation(fields: [propertyId], references: [id])
+  tenantId   String?
+  dueDate    DateTime
+  amount     Float
+  paidAmount Float     @default(0)
+  status     String    @default("UPCOMING") // UPCOMING|PAID|PARTIAL|LATE
+  createdAt  DateTime  @default(now())
+
+  payments Payment[]
+
+  // Anti-doublon sous concurrence (deux régénérations d'échéancier simultanées)
+  @@unique([leaseId, dueDate])
+}
+
+model Payment {
+  id         String    @id @default(cuid())
+  agencyId   String
+  agency     Agency    @relation(fields: [agencyId], references: [id])
+  leaseId    String?
+  lease      Lease?    @relation(fields: [leaseId], references: [id])
+  dueId      String?
+  due        Due?      @relation(fields: [dueId], references: [id])
+  propertyId String?
+  property   Property? @relation(fields: [propertyId], references: [id])
+  tenantId   String?
+  amount     Float
+  currency   String    @default("GNF")
+  method     String    @default("CASH") // CASH|TRANSFER|CHECK|MOBILE_MONEY
+  reference  String?
+  date       DateTime
+  notes      String?
+  invoiceId  String?
+  invoice    Invoice?  @relation(fields: [invoiceId], references: [id])
+  createdAt  DateTime  @default(now())
+}
+
+model Invoice {
+  id          String   @id @default(cuid())
+  agencyId    String
+  agency      Agency   @relation(fields: [agencyId], references: [id])
+  // Numérotation unique PAR AGENCE (pas globalement — compatible multi-agences)
+  number      String
+  type        String   @default("RECEIPT") // INVOICE|RECEIPT|PROFORMA|CREDIT|CHARGES
+  leaseId     String?
+  lease       Lease?    @relation(fields: [leaseId], references: [id])
+  tenantId    String?
+  propertyId  String?
+  property    Property? @relation(fields: [propertyId], references: [id])
+  paymentId   String?
+  date        DateTime
+  periodLabel String?
+  status      String   @default("ISSUED") // DRAFT|ISSUED|PAID|PARTIAL|CANCELLED
+  subtotal    Float
+  taxesJson   String? // [{name, rate, amount}]
+  total       Float
+  currency    String   @default("GNF")
+  clientName  String?
+  clientInfo  String?
+  notes       String?
+  linesJson   String // [{label, qty?, unitPrice, amount}]
+  refsJson    String? // {chargeIds:[]} — charges refacturées dans cette facture
+  createdAt   DateTime @default(now())
+
+  payments Payment[]
+
+  @@unique([agencyId, number])
+}
+
+model Sale {
+  id          String   @id @default(cuid())
+  agencyId    String
+  agency      Agency   @relation(fields: [agencyId], references: [id])
+  propertyId  String   @unique
+  property    Property @relation(fields: [propertyId], references: [id])
+  buyerName   String
+  buyerPhone  String?
+  buyerEmail  String?
+  listPrice   Float?
+  listDate    DateTime?
+  salePrice   Float
+  saleDate    DateTime
+  fees        Float    @default(0)
+  paymentMode String   @default("CASH") // CASH|INSTALLMENTS
+  status      String   @default("SOLD") // LISTED|SOLD|CANCELLED
+  notes       String?
+  createdAt   DateTime @default(now())
+
+  installments SaleInstallment[]
+}
+
+// Échéancier d'encaissement d'une vente échelonnée (chaque encaissement génère un Tx IN)
+model SaleInstallment {
+  id        String    @id @default(cuid())
+  agencyId  String
+  agency    Agency    @relation(fields: [agencyId], references: [id])
+  saleId    String
+  sale      Sale      @relation(fields: [saleId], references: [id])
+  dueDate   DateTime
+  amount    Float
+  label     String?
+  status    String    @default("PLANNED") // PLANNED | PAID
+  paidAt    DateTime?
+  txId      String? // mouvement généré lors de l'encaissement (référence libre)
+  createdAt DateTime  @default(now())
+
+  @@index([saleId, dueDate])
+}
+
+model Tx {
+  id         String    @id @default(cuid())
+  agencyId   String
+  agency     Agency    @relation(fields: [agencyId], references: [id])
+  propertyId String?
+  property   Property? @relation(fields: [propertyId], references: [id])
+  accountId  String?
+  account    Account?  @relation(fields: [accountId], references: [id])
+  type       String // IN | OUT
+  category   String    @default("OTHER")
+  label      String
+  amount     Float
+  currency   String    @default("GNF")
+  date       DateTime
+  refType    String? // COST|CHARGE|RENT|SALE|OTHER
+  refId      String?
+  notes      String?
+  createdAt  DateTime  @default(now())
+}
+
+model Account {
+  id       String @id @default(cuid())
+  agencyId String
+  agency   Agency @relation(fields: [agencyId], references: [id])
+  name     String
+  type     String @default("CASH") // CASH|BANK|MOBILE_MONEY
+  balance  Float  @default(0)
+
+  txs Tx[]
+}
+
+model Tax {
+  id        String  @id @default(cuid())
+  agencyId  String
+  agency    Agency  @relation(fields: [agencyId], references: [id])
+  name      String
+  rate      Float // %
+  appliesTo String  @default("RENT") // RENT|CHARGES|ALL
+  active    Boolean @default(true)
+}
+
+model FxRate {
+  id        String   @id @default(cuid())
+  agencyId  String
+  agency    Agency   @relation(fields: [agencyId], references: [id])
+  code      String // USD, EUR...
+  rate      Float // 1 unité = X GNF
+  updatedAt DateTime @updatedAt
+}
+
+// Intervention / incident sur un bien — convertible en charge du bien
+model Incident {
+  id          String    @id @default(cuid())
+  agencyId    String
+  agency      Agency    @relation(fields: [agencyId], references: [id])
+  propertyId  String?
+  property    Property? @relation(fields: [propertyId], references: [id])
+  leaseId     String?
+  lease       Lease?    @relation(fields: [leaseId], references: [id])
+  title       String
+  description String?
+  severity    String    @default("MEDIUM") // LOW | MEDIUM | HIGH | URGENT
+  status      String    @default("OPEN") // OPEN | IN_PROGRESS | RESOLVED | CANCELLED
+  reportedAt  DateTime  @default(now())
+  resolvedAt  DateTime?
+  cost        Float?
+  chargeId    String? // charge générée lors de la conversion (référence libre)
+  createdAt   DateTime  @default(now())
+
+  @@index([agencyId, status])
+}

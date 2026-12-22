@@ -18,6 +18,10 @@ let counter = 0;
 const pick = () => METHODS[counter++ % METHODS.length];
 
 export async function ensureSeed(): Promise<void> {
+  // Production : aucune création automatique de comptes (même sur base vide).
+  if (process.env.DISABLE_DEMO_SEED === "1" || process.env.DISABLE_DEMO_SEED === "true") {
+    return;
+  }
   const existing = await db.agency.findFirst();
   if (existing) return;
 
@@ -30,6 +34,10 @@ export async function ensureSeed(): Promise<void> {
       address: "Immeuble Sky, Route du Niger, Kaloum — Conakry, Guinée",
       phone: "+224 622 00 00 00",
       email: "contact@kagna-immobilier.gn",
+      status: "ACTIVE",
+      plan: "PRO",
+      maxProperties: 250,
+      maxUsers: 15,
       legalMentions:
         "Immobilière Kagna & Associés SARL — RCCM / GN-KAL-2024-B-1234 — NIF 1234567 — Agrément N° 012/MCU/2024",
       invoicePrefix: "FA",

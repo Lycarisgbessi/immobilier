@@ -125,18 +125,35 @@ export function PropertyDetailPage({ id, onBack }: { id: string; onBack: () => v
   const docDialog = <DocDialog open={docOpen} onClose={() => setDocOpen(false)} propertyId={id} onSaved={refresh} />;
   const saleDialog = <SaleDialog open={saleOpen} onClose={() => setSaleOpen(false)} property={id} propertyName={p.name} onSaved={refresh} />;
 
+  // Mêmes règles que la vue Documents : images/PDF uniquement, blob révocable,
+  // onglet « noopener » — aucun contenu exécutable ne peut s'ouvrir dans l'app.
+  const SAFE_PREVIEW_MIME = /^(image\/(?:png|jpe?g|webp|gif)|application\/pdf)$/;
+
   async function previewDoc(docId: string) {
     try {
-      const res = await apiGet<{ dataUrl: string }>(`/api/docs/${docId}`);
-      const byteString = atob(res.dataUrl.split(",")[1]);
-      const mime = res.dataUrl.split(";")[0].split(":")[1];
+      const res = await apiGet<{ dataUrl: string; mimeType?: string | null; fileName?: string | null }>(
+        `/api/docs/${docId}`
+      );
+      const [meta, b64] = res.dataUrl.split(",");
+      const mime = res.mimeType || meta?.split(";")[0]?.split(":")[1] || "application/octet-stream";
+      if (!SAFE_PREVIEW_MIME.test(mime)) {
+        toast.info("Type de fichier non affichable dans l'application.");
+        return;
+      }
+      const byteString = atob(b64);
       const ab = new ArrayBuffer(byteString.length);
       const ia = new Uint8Array(ab);
       for (let i = 0; i < byteString.length; i++) ia[i] = byteString.charCodeAt(i);
       const blob = new Blob([ab], { type: mime });
-      window.open(URL.createObjectURL(blob), "_blank");
-    } catch {
-      toast.info("Fichier non stocké en démo — métadonnées seules.");
+      const url = URL.createObjectURL(blob);
+      window.open(url, "_blank", "noopener,noreferrer");
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (e) {
+      toast.info(
+        e instanceof Error && e.message.includes("non autorisé")
+          ? e.message
+          : "Fichier non stocké en démo — métadonnées seules."
+      );
     }
   }
 
@@ -198,7 +215,7 @@ export function PropertyDetailPage({ id, onBack }: { id: string; onBack: () => v
 
       {/* Onglets */}
       <div className="flex gap-1 overflow-x-auto border-b" role="tablist">
-        {TABS.map((t) => (
+        {TABS.filter((t) => canWrite || t.key !== "finances").map((t) => (
           <button
             key={t.key}
             role="tab"
@@ -315,18 +332,24 @@ export function PropertyDetailPage({ id, onBack }: { id: string; onBack: () => v
                           <ExternalLink className="size-3.5" />
                         </button>
                       )}
-                      <button
-                        onClick={async () => {
-                          if (!confirm(`Supprimer « ${d.name} » ?`)) return;
-                          await apiDelete(`/api/docs/${d.id}`);
-                          toast.success("Document supprimé");
-                          refresh();
-                        }}
-                        className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                        title="Supprimer"
-                      >
-                        <Trash2 className="size-3.5" />
-                      </button>
+                      {canWrite && (
+                        <button
+                          onClick={async () => {
+                            if (!confirm(`Supprimer « ${d.name} » ?`)) return;
+                            try {
+                              await apiDelete(`/api/docs/${d.id}`);
+                              toast.success("Document supprimé");
+                              refresh();
+                            } catch (e) {
+                              toast.error(e instanceof Error ? e.message : "Suppression impossible");
+                            }
+                          }}
+                          className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                          title="Supprimer"
+                        >
+                          <Trash2 className="size-3.5" />
+                        </button>
+                      )}
                     </span>
                   ),
                 },
@@ -365,19 +388,24 @@ export function PropertyDetailPage({ id, onBack }: { id: string; onBack: () => v
                 { key: "amount", label: "Montant", align: "right", sortValue: (c) => c.amount, render: (c) => <Money value={c.amount} className="font-medium" /> },
                 {
                   key: "actions", label: "", align: "right", width: "60px",
-                  render: (c) => (
-                    <button
-                      onClick={async () => {
-                        if (!confirm(`Supprimer « ${c.label} » ?`)) return;
-                        await apiDelete(`/api/costs/${c.id}`);
-                        toast.success("Coût supprimé");
-                        refresh();
-                      }}
-                      className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                    >
-                      <Trash2 className="size-3.5" />
-                    </button>
-                  ),
+                  render: (c) =>
+                    canWrite ? (
+                      <button
+                        onClick={async () => {
+                          if (!confirm(`Supprimer « ${c.label} » ?`)) return;
+                          try {
+                            await apiDelete(`/api/costs/${c.id}`);
+                            toast.success("Coût supprimé");
+                            refresh();
+                          } catch (e) {
+                            toast.error(e instanceof Error ? e.message : "Suppression impossible");
+                          }
+                        }}
+                        className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                      >
+                        <Trash2 className="size-3.5" />
+                      </button>
+                    ) : null,
                 },
               ]}
             />
@@ -421,19 +449,24 @@ export function PropertyDetailPage({ id, onBack }: { id: string; onBack: () => v
                 { key: "amount", label: "Montant", align: "right", sortValue: (c) => c.amount, render: (c) => <Money value={c.amount} /> },
                 {
                   key: "actions", label: "", align: "right", width: "60px",
-                  render: (c) => (
-                    <button
-                      onClick={async () => {
-                        if (!confirm(`Supprimer « ${c.label} » ?`)) return;
-                        await apiDelete(`/api/charges/${c.id}`);
-                        toast.success("Charge supprimée");
-                        refresh();
-                      }}
-                      className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                    >
-                      <Trash2 className="size-3.5" />
-                    </button>
-                  ),
+                  render: (c) =>
+                    canWrite ? (
+                      <button
+                        onClick={async () => {
+                          if (!confirm(`Supprimer « ${c.label} » ?`)) return;
+                          try {
+                            await apiDelete(`/api/charges/${c.id}`);
+                            toast.success("Charge supprimée");
+                            refresh();
+                          } catch (e) {
+                            toast.error(e instanceof Error ? e.message : "Suppression impossible");
+                          }
+                        }}
+                        className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                      >
+                        <Trash2 className="size-3.5" />
+                      </button>
+                    ) : null,
                 },
               ]}
             />
@@ -447,16 +480,18 @@ export function PropertyDetailPage({ id, onBack }: { id: string; onBack: () => v
           <SectionCard
             title="Baux"
             actions={
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => {
-                  setView("leases");
-                  openCreate("lease");
-                }}
-              >
-                <Plus className="size-3.5" /> Créer un bail
-              </Button>
+              canWrite ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setView("leases");
+                    openCreate("lease");
+                  }}
+                >
+                  <Plus className="size-3.5" /> Créer un bail
+                </Button>
+              ) : undefined
             }
           >
             {data.leases.length === 0 ? (

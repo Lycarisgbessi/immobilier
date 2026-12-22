@@ -3,6 +3,9 @@ import { db } from "@/lib/db";
 import { getAgencyId, getScope } from "@/lib/agency";
 import { getSessionUser, isStaff } from "@/lib/auth";
 import { writeAudit } from "@/lib/audit";
+import { BusinessError } from "@/lib/errors";
+import { optionalEnum, bounded, boundedRequired } from "@/lib/validate";
+import { TENANT_TYPES } from "@/lib/constants";
 import { daysBetween } from "@/lib/format";
 
 async function requireStaff(): Promise<NextResponse | null> {
@@ -66,24 +69,28 @@ export async function POST(req: NextRequest) {
 
     const agencyId = await getAgencyId();
     const body = await req.json();
-    if (!body.name) return NextResponse.json({ error: "Le nom est requis" }, { status: 400 });
     const tenant = await db.tenant.create({
       data: {
-        agencyId, name: String(body.name), type: body.type || "INDIVIDUAL",
-        email: body.email || null, phone: body.phone || null,
-        idNumber: body.idNumber || null, profession: body.profession || null,
-        employer: body.employer || null, guarantor: body.guarantor || null,
-        address: body.address || null, notes: body.notes || null,
+        agencyId,
+        name: boundedRequired(body.name, "Le nom", 200),
+        type: optionalEnum(TENANT_TYPES, body.type, "Type") ?? "INDIVIDUAL",
+        email: bounded(body.email, 200), phone: bounded(body.phone, 40),
+        idNumber: bounded(body.idNumber, 100), profession: bounded(body.profession, 200),
+        employer: bounded(body.employer, 200), guarantor: bounded(body.guarantor, 200),
+        address: bounded(body.address, 300), notes: bounded(body.notes, 2000),
       },
     });
     await writeAudit(db, {
       action: "CREATE",
       entity: "Tenant",
       entityId: tenant.id,
-      label: String(body.name),
+      label: tenant.name,
     });
     return NextResponse.json({ id: tenant.id }, { status: 201 });
   } catch (e) {
+    if (e instanceof BusinessError) {
+      return NextResponse.json({ error: e.message }, { status: e.status });
+    }
     console.error(e);
     return NextResponse.json({ error: "Erreur de création" }, { status: 500 });
   }

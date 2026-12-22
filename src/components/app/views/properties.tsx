@@ -241,9 +241,11 @@ function PropertiesList({ onOpen }: { onOpen: (id: string) => void }) {
             >
               <Users className="size-4" /> Locataires
             </Button>
-            <Button onClick={() => openCreate("property")}>
-              <Plus className="size-4" /> Nouveau bien
-            </Button>
+            {canWrite && (
+              <Button onClick={() => openCreate("property")}>
+                <Plus className="size-4" /> Nouveau bien
+              </Button>
+            )}
           </>
         }
       />
@@ -271,25 +273,25 @@ function PropertiesList({ onOpen }: { onOpen: (id: string) => void }) {
       >
         {/* Filtres */}
         <div className="flex flex-wrap items-center gap-2 pb-3">
-          <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)} className={`"h-8 rounded-md border border-input bg-background px-2.5 text-[12.5px] focus-visible:outline-none focus-visible:border-primary/60 w-36" text-[12.5px]`}>
+          <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)} className={`h-8 rounded-md border border-input bg-background px-2.5 text-[12.5px] focus-visible:outline-none focus-visible:border-primary/60 w-36 text-[12.5px]`}>
             <option value="">Tous les types</option>
             {Object.entries(PROPERTY_TYPES).map(([v, l]) => (
               <option key={v} value={v}>{l}</option>
             ))}
           </select>
-          <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className={`"h-8 rounded-md border border-input bg-background px-2.5 text-[12.5px] focus-visible:outline-none focus-visible:border-primary/60 w-44" text-[12.5px]`}>
+          <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className={`h-8 rounded-md border border-input bg-background px-2.5 text-[12.5px] focus-visible:outline-none focus-visible:border-primary/60 w-44 text-[12.5px]`}>
             <option value="">Tous les statuts</option>
             {Object.entries(PROPERTY_STATUS).map(([v, l]) => (
               <option key={v} value={v}>{l}</option>
             ))}
           </select>
-          <select value={cityFilter} onChange={(e) => setCityFilter(e.target.value)} className={`"h-8 rounded-md border border-input bg-background px-2.5 text-[12.5px] focus-visible:outline-none focus-visible:border-primary/60 w-36" text-[12.5px]`}>
+          <select value={cityFilter} onChange={(e) => setCityFilter(e.target.value)} className={`h-8 rounded-md border border-input bg-background px-2.5 text-[12.5px] focus-visible:outline-none focus-visible:border-primary/60 w-36 text-[12.5px]`}>
             <option value="">Toutes les villes</option>
             {cities.map((c) => (
               <option key={c} value={c}>{c}</option>
             ))}
           </select>
-          <select value={ownerFilter} onChange={(e) => setOwnerFilter(e.target.value)} className={`"h-8 rounded-md border border-input bg-background px-2.5 text-[12.5px] focus-visible:outline-none focus-visible:border-primary/60 w-44" text-[12.5px]`}>
+          <select value={ownerFilter} onChange={(e) => setOwnerFilter(e.target.value)} className={`h-8 rounded-md border border-input bg-background px-2.5 text-[12.5px] focus-visible:outline-none focus-visible:border-primary/60 w-44 text-[12.5px]`}>
             <option value="">Tous les propriétaires</option>
             {ownersData?.owners.map((o) => (
               <option key={o.id} value={o.name}>{o.name}</option>

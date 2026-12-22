@@ -11,6 +11,7 @@ import { fmtDateLong } from "@/lib/format";
 import { CommandPalette } from "./command-palette";
 import { NotificationsBell } from "./notifications";
 import { Login } from "./login";
+import { ActivationScreen } from "./activation-screen";
 import { DashboardView } from "./views/dashboard";
 import { PropertiesView } from "./views/properties";
 import { TenantsView } from "./views/tenants";
@@ -25,6 +26,7 @@ import { DocumentsView } from "./views/documents";
 import { ReportsView } from "./views/reports";
 import { AiView } from "./views/ai";
 import { SettingsView } from "./views/settings";
+import { HostingView } from "./views/hosting";
 import type { Agency, SessionUser } from "@/lib/types";
 import {
   LayoutDashboard, Building2, Users, FileSignature, Banknote, FileText, Tag,
@@ -38,7 +40,7 @@ import { USER_ROLES } from "@/lib/constants";
 import { cn } from "@/lib/utils";
 import { useIsMobile } from "@/hooks/use-mobile";
 
-const NAV: { view: ViewKey; label: string; icon: React.ComponentType<{ className?: string }>; staffOnly?: boolean }[] = [
+const NAV: { view: ViewKey; label: string; icon: React.ComponentType<{ className?: string }>; staffOnly?: boolean; superAdminOnly?: boolean }[] = [
   { view: "dashboard", label: "Tableau de bord", icon: LayoutDashboard },
   { view: "properties", label: "Biens", icon: Building2 },
   { view: "tenants", label: "Locataires", icon: Users },
@@ -53,6 +55,7 @@ const NAV: { view: ViewKey; label: string; icon: React.ComponentType<{ className
   { view: "reports", label: "Rapports", icon: BarChart3 },
   { view: "ai", label: "Assistant IA", icon: Sparkles },
   { view: "settings", label: "Paramètres", icon: Settings },
+  { view: "saas", label: "Hébergement", icon: Building2, superAdminOnly: true },
 ];
 
 export function AppShell() {
@@ -79,11 +82,49 @@ export function AppShell() {
   });
   const session = userData?.user ?? null;
 
+  // État de licence (édition Bureau) — l'écran d'activation remplace tout
+  // lorsque la licence manque, est révoquée ou hors tolérance hors-ligne.
+  const { data: license } = useQuery({
+    queryKey: ["license-status"],
+    queryFn: () =>
+      apiGet<{
+        enabled: boolean;
+        state: "disabled" | "ok" | "grace" | "locked";
+        daysLeft?: number;
+        error?: string;
+      }>("/api/app/license"),
+    staleTime: 60_000,
+    retry: 1,
+  });
+  const licenseLocked = license?.enabled && license.state === "locked";
+
   const { data: bootstrap } = useQuery({
     queryKey: ["bootstrap"],
     queryFn: () => apiGet<{ agency: Agency }>("/api/bootstrap"),
     enabled: !!session,
   });
+
+  // Miroir offline : relance du planificateur au chargement de l'app
+  // (session déjà valide après un rechargement — sans passer par le login).
+  React.useEffect(() => {
+    if (!session) return;
+    let cancelled = false;
+    void import("@/lib/offline/sync").then((m) => {
+      if (cancelled) return;
+      void m.syncNow();
+      m.startSyncScheduler();
+    });
+    return () => { cancelled = true; };
+  }, [session]);
+
+  if (licenseLocked) {
+    return (
+      <ActivationScreen
+        error={license?.error}
+        onActivated={() => queryClient.invalidateQueries({ queryKey: ["license-status"] })}
+      />
+    );
+  }
 
   if (sessionLoading) {
     return (
@@ -94,9 +135,18 @@ export function AppShell() {
   }
   if (!session) {
     return (
-      <Login
-        onLoggedIn={() => queryClient.invalidateQueries({ queryKey: ["session"] })}
-      />
+      <>
+        {license?.enabled && license.state === "grace" && (
+          <div className="border-b border-warning/30 bg-warning/10 px-4 py-2 text-center text-[12.5px] text-foreground">
+            <Lock className="mr-1.5 inline size-3.5 text-warning" />
+            Licence : validation en attente — {license.daysLeft} jour{license.daysLeft! > 1 ? "s" : ""} de tolérance
+            hors-ligne avant blocage. Reconnectez-vous à Internet.
+          </div>
+        )}
+        <Login
+          onLoggedIn={() => queryClient.invalidateQueries({ queryKey: ["session"] })}
+        />
+      </>
     );
   }
 
@@ -150,7 +200,7 @@ export function AppShell() {
         {/* Menu */}
         <div className="flex-1 overflow-y-auto px-2.5 py-3">
           <ul className="space-y-0.5">
-            {NAV.filter((item) => session.isStaff !== false || !item.staffOnly).map((item) => {
+            {NAV.filter((item) => (session.isStaff !== false || !item.staffOnly) && (session.role === "SUPERADMIN" || !item.superAdminOnly)).map((item) => {
               const active = view === item.view || (view === "properties" && item.view === "properties");
               return (
                 <li key={item.view}>
@@ -331,6 +381,7 @@ export function AppShell() {
               {view === "reports" && <ReportsView />}
               {view === "ai" && <AiView />}
               {view === "settings" && <SettingsView />}
+            {view === "saas" && <HostingView />}
             </div>
             <footer className="mt-auto pt-10">
               <div className="flex flex-wrap items-center justify-between gap-2 border-t px-1 pb-2 pt-3 text-[11.5px] text-muted-foreground">

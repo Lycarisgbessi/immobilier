@@ -463,7 +463,7 @@ function TenantDetailDialog({
           )}
           <div className="flex items-center gap-2">
             <Button variant="ghost" onClick={onClose}>Fermer</Button>
-            <Button onClick={() => setEditOpen(true)} disabled={!t}>
+            <Button onClick={() => setEditOpen(true)} disabled={!t || !canWrite}>
               <Pencil className="size-4" /> Modifier
             </Button>
           </div>

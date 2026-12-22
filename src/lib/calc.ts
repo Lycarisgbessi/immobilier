@@ -1,9 +1,31 @@
 // Moteur de calcul financier — coût de revient, plus-value, rendements, amortissement, occupation
+//
+// Le cœur (computeAllMetricsFromRows) est une fonction PURE sur tableaux :
+//   - le serveur l'appelle via le wrapper Prisma computeAllMetrics() ;
+//   - le client hors ligne l'appelle sur les lignes IndexedDB (local-api.ts).
+// Une seule implémentation = zéro dérive de calcul serveur / local.
 import { db } from "@/lib/db";
 import type { PropertyMetrics, ActiveLeaseInfo } from "@/lib/types";
 
 const DAY = 86400000;
 const MONTH_MS = 30.44 * DAY;
+
+/** Normalise une date Prisma (Date) ou sync (chaîne ISO). */
+export function D(v: Date | string | null | undefined): Date {
+  return v instanceof Date ? v : new Date(v ?? 0);
+}
+
+/** Lignes brutes acceptées par le moteur pur (dates Date ou ISO). */
+export interface MetricsRows {
+  properties: Array<{ id: string; parentId: string | null; type: string; purpose: string | null; status: string | null; currentValue: number | null; targetRent: number | null; address?: string | null; city?: string | null; areaSqm?: number | null; photoUrl?: string | null; description?: string | null; acquisitionMode?: string | null; createdAt: Date | string }>;
+  costs: Array<{ propertyId: string; amount: number; rate: number | null; date: Date | string }>;
+  charges: Array<{ propertyId: string; amount: number; rate: number | null; status: string; date: Date | string }>;
+  leases: Array<{ id: string; propertyId: string; tenantId: string; status: string; frequency: string; rentAmount: number; startDate: Date | string; endDate: Date | string; dueDay: number }>;
+  payments: Array<{ propertyId: string | null; amount: number; date: Date | string }>;
+  sales: Array<{ propertyId: string; salePrice: number; fees: number; saleDate: Date | string }>;
+  docs: Array<{ propertyId: string | null }>;
+  tenants: Array<{ id: string; name: string }>;
+}
 
 function inLast12m(d: Date, now: Date): boolean {
   return d.getTime() >= now.getTime() - 365 * DAY;
@@ -59,21 +81,11 @@ export interface MetricsBundle {
   childrenOf: Map<string, string[]>;
 }
 
-/** Calcule les métriques brutes de chaque bien puis consolide vers les parents. */
-export async function computeAllMetrics(agencyId: string): Promise<MetricsBundle> {
+/** Calcule les métriques brutes de chaque bien puis consolide vers les parents — CŒUR PUR (serveur ET client hors ligne). */
+export function computeAllMetricsFromRows(rows: MetricsRows): MetricsBundle {
+  const { properties, costs, charges, leases, payments, sales, docs, tenants } = rows;
   const now = new Date();
   const ym12 = new Date(now.getTime() - 365 * DAY);
-
-  const [properties, costs, charges, leases, dues, payments, sales, docs] = await Promise.all([
-    db.property.findMany({ where: { agencyId } }),
-    db.cost.findMany({ where: { agencyId } }),
-    db.charge.findMany({ where: { agencyId } }),
-    db.lease.findMany({ where: { agencyId } }),
-    db.due.findMany({ where: { agencyId } }),
-    db.payment.findMany({ where: { agencyId } }),
-    db.sale.findMany({ where: { agencyId, status: "SOLD" } }),
-    db.doc.findMany({ where: { agencyId }, select: { propertyId: true } }),
-  ]);
 
   const metrics = new Map<string, RawPropertyMetrics>();
   const activeLeases = new Map<string, ActiveLeaseInfo>();
@@ -100,7 +112,7 @@ export async function computeAllMetrics(agencyId: string): Promise<MetricsBundle
     if (!m) continue;
     const amt = c.amount * (c.rate || 1);
     m.costsTotal += amt;
-    const d = new Date(c.date);
+    const d = D(c.date);
     if (!firstCostDate.has(c.propertyId) || d < firstCostDate.get(c.propertyId)!) {
       firstCostDate.set(c.propertyId, d);
     }
@@ -115,19 +127,19 @@ export async function computeAllMetrics(agencyId: string): Promise<MetricsBundle
     if (ch.status !== "PAID") continue;
     const amt = ch.amount * (ch.rate || 1);
     m.chargesTotal += amt;
-    const d = new Date(ch.date);
+    const d = D(ch.date);
     if (inLast12m(d, now)) m.charges12m += amt;
   }
 
   // Baux actifs → occupation, loyer courant
   for (const l of leases) {
-    const s = new Date(l.startDate), e = new Date(l.endDate);
+    const s = D(l.startDate), e = D(l.endDate);
     const active = l.status === "ACTIVE" && s <= now && now <= e;
     if (active) {
       const monthly = l.frequency === "MONTHLY" ? l.rentAmount : l.frequency === "QUARTERLY" ? l.rentAmount / 3 : l.frequency === "YEARLY" ? l.rentAmount / 12 : l.rentAmount;
       activeLeases.set(l.propertyId, {
         leaseId: l.id, tenantName: "", rentAmount: l.rentAmount,
-        endDate: l.endDate.toISOString(), dueDay: l.dueDay,
+        endDate: e.toISOString(), dueDay: l.dueDay,
       });
       const m = metrics.get(l.propertyId);
       if (m) {
@@ -146,7 +158,7 @@ export async function computeAllMetrics(agencyId: string): Promise<MetricsBundle
     if (!m) continue;
     const amt = pay.amount;
     m.rentsTotal += amt;
-    const d = new Date(pay.date);
+    const d = D(pay.date);
     if (inLast12m(d, now)) m.rents12m += amt;
   }
 
@@ -228,8 +240,8 @@ export async function computeAllMetrics(agencyId: string): Promise<MetricsBundle
       const costOfOwnership = m.costsTotal + m.chargesTotal;
       m.capitalGain = sale.salePrice - sale.fees - costOfOwnership;
       m.capitalGainPct = costOfOwnership > 0 ? m.capitalGain / costOfOwnership : null;
-      const start = firstCostDate.get(p.id) ?? new Date(p.createdAt);
-      m.holdingMonths = Math.max(0, (sale.saleDate.getTime() - start.getTime()) / MONTH_MS);
+      const start = firstCostDate.get(p.id) ?? D(p.createdAt);
+      m.holdingMonths = Math.max(0, (D(sale.saleDate).getTime() - start.getTime()) / MONTH_MS);
     }
     const costsCount = costs.filter((c) => c.propertyId === p.id).length;
     const hasLease = leases.some((l) => l.propertyId === p.id);
@@ -239,10 +251,6 @@ export async function computeAllMetrics(agencyId: string): Promise<MetricsBundle
   }
 
   // noms de locataires pour les baux actifs
-  const tenantIds = new Set(leases.map((l) => l.tenantId));
-  const tenants = tenantIds.size
-    ? await db.tenant.findMany({ where: { id: { in: [...tenantIds] } } })
-    : [];
   const tenantNames = new Map(tenants.map((t) => [t.id, t.name]));
   for (const info of activeLeases.values()) {
     const l = leases.find((x) => x.id === info.leaseId);
@@ -250,6 +258,21 @@ export async function computeAllMetrics(agencyId: string): Promise<MetricsBundle
   }
 
   return { metrics, activeLeases, childrenOf };
+}
+
+/** Wrapper serveur : charge les lignes Prisma puis délègue au cœur pur. */
+export async function computeAllMetrics(agencyId: string): Promise<MetricsBundle> {
+  const [properties, costs, charges, leases, payments, sales, docs, tenants] = await Promise.all([
+    db.property.findMany({ where: { agencyId } }),
+    db.cost.findMany({ where: { agencyId } }),
+    db.charge.findMany({ where: { agencyId } }),
+    db.lease.findMany({ where: { agencyId } }),
+    db.payment.findMany({ where: { agencyId } }),
+    db.sale.findMany({ where: { agencyId, status: "SOLD" } }),
+    db.doc.findMany({ where: { agencyId }, select: { propertyId: true } }),
+    db.tenant.findMany({ where: { agencyId } }),
+  ]);
+  return computeAllMetricsFromRows({ properties, costs, charges, leases, payments, sales, docs, tenants });
 }
 
 export function toPublicMetrics(m: RawPropertyMetrics): PropertyMetrics {

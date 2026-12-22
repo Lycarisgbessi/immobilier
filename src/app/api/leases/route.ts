@@ -1,8 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { getAgencyId, getScope } from "@/lib/agency";
+import { transaction } from "@/lib/treasury";
+import { getAgencyId, getScope, assertUnlocked, PeriodLockedError } from "@/lib/agency";
 import { getSessionUser, isStaff } from "@/lib/auth";
 import { writeAudit } from "@/lib/audit";
+import { BusinessError } from "@/lib/errors";
+import { optionalEnum, bounded, requirePositiveAmount, parseFlexibleDate } from "@/lib/validate";
+import { refreshParentRentalStatus } from "@/lib/property-status";
+import { LEASE_STATUS, LEASE_FREQUENCIES, RENEWAL_MODES } from "@/lib/constants";
 
 async function requireStaff(): Promise<NextResponse | null> {
   const user = await getSessionUser();
@@ -63,22 +68,35 @@ export async function POST(req: NextRequest) {
 
     const agencyId = await getAgencyId();
     const body = await req.json();
-    if (!body.propertyId || !body.tenantId || !body.rentAmount || !body.startDate || !body.endDate) {
-      return NextResponse.json(
-        { error: "Bien, locataire, loyer et dates requis" },
-        { status: 400 }
-      );
+    if (!body.propertyId || !body.tenantId) {
+      throw new BusinessError("Bien et locataire requis");
     }
-    const startDate = new Date(body.startDate);
-    const endDate = new Date(body.endDate);
+    const startDate = parseFlexibleDate(body.startDate);
+    const endDate = parseFlexibleDate(body.endDate);
+    if (!startDate || !endDate) throw new BusinessError("Dates du bail requises");
     if (endDate <= startDate) {
-      return NextResponse.json({ error: "La date de fin doit suivre la date de début" }, { status: 400 });
+      throw new BusinessError("La date de fin doit suivre la date de début");
     }
-    const frequency = body.frequency || "MONTHLY";
+    const frequency = optionalEnum(LEASE_FREQUENCIES, body.frequency, "Périodicité") ?? "MONTHLY";
+    const renewal = optionalEnum(RENEWAL_MODES, body.renewal, "Renouvellement") ?? "TACIT";
+    const leaseStatus = optionalEnum(LEASE_STATUS, body.status, "Statut") ?? "ACTIVE";
     const dueDay = Math.max(1, Math.min(28, Number(body.dueDay) || 1));
-    const rentAmount = Number(body.rentAmount);
-    if (!Number.isFinite(rentAmount) || rentAmount <= 0) {
-      return NextResponse.json({ error: "Loyer invalide" }, { status: 400 });
+    const rentAmount = requirePositiveAmount(body.rentAmount, "Loyer");
+    const chargesAmount = Math.max(0, Number(body.chargesAmount) || 0);
+    const deposit = Math.max(0, Number(body.deposit) || 0);
+    const advance = Math.max(0, Number(body.advance) || 0);
+
+    // Verrouillage de période : pas de bail antidaté avant la période verrouillée
+    try {
+      await assertUnlocked(startDate);
+    } catch (e) {
+      if (e instanceof PeriodLockedError) {
+        return NextResponse.json(
+          { error: e.message, code: "PERIOD_LOCKED", lockedUntil: e.lockedUntil.toISOString() },
+          { status: 409 }
+        );
+      }
+      throw e;
     }
 
     // Le bien doit exister dans cette agence et ne pas avoir déjà un bail actif
@@ -86,35 +104,35 @@ export async function POST(req: NextRequest) {
       where: { id: body.propertyId, agencyId },
       select: { id: true, name: true },
     });
-    if (!property) return NextResponse.json({ error: "Bien introuvable" }, { status: 404 });
+    if (!property) throw new BusinessError("Bien introuvable", 404);
     const activeLease = await db.lease.findFirst({
       where: { propertyId: body.propertyId, agencyId, status: "ACTIVE" },
       select: { id: true },
     });
-    if (activeLease && (body.status || "ACTIVE") === "ACTIVE") {
-      return NextResponse.json(
-        { error: "Ce bien a déjà un bail actif — résiliez-le ou choisissez une autre unité." },
-        { status: 409 }
+    if (activeLease && leaseStatus === "ACTIVE") {
+      throw new BusinessError(
+        "Ce bien a déjà un bail actif — résiliez-le ou choisissez une autre unité.",
+        409
       );
     }
     const tenant = await db.tenant.findFirst({
       where: { id: body.tenantId, agencyId },
       select: { id: true, name: true },
     });
-    if (!tenant) return NextResponse.json({ error: "Locataire introuvable" }, { status: 404 });
+    if (!tenant) throw new BusinessError("Locataire introuvable", 404);
 
-    const leaseStatus = body.status || "ACTIVE";
-
-    const { lease, duesCreated } = await db.$transaction(async (tx) => {
+    const { lease, duesCreated } = await transaction(db, async (tx) => {
       const lease = await tx.lease.create({
         data: {
           agencyId, propertyId: body.propertyId, tenantId: body.tenantId,
-          startDate, endDate, renewal: body.renewal || "TACIT",
-          rentAmount, chargesAmount: Number(body.chargesAmount) || 0,
+          startDate, endDate, renewal,
+          rentAmount, chargesAmount,
           currency: body.currency || "GNF", frequency, dueDay,
-          deposit: Number(body.deposit) || 0, advance: Number(body.advance) || 0,
-          chargesIncluded: !!body.chargesIncluded, clauses: body.clauses || null,
-          status: leaseStatus, notes: body.notes || null,
+          deposit, advance,
+          chargesIncluded: !!body.chargesIncluded,
+          clauses: bounded(body.clauses, 5000),
+          status: leaseStatus,
+          notes: bounded(body.notes, 1000),
         },
       });
 
@@ -126,7 +144,7 @@ export async function POST(req: NextRequest) {
         });
       }
 
-      // Génération de l'échéancier (jusqu'à la fin du bail, borné)
+      // Génération de l'échéancier (jusqu'à la fin du bail, borné, anti-doublon)
       const step = frequency === "MONTHLY" ? 1 : frequency === "QUARTERLY" ? 3 : 12;
       const duesData: {
         agencyId: string; leaseId: string; propertyId: string; tenantId: string;
@@ -135,8 +153,8 @@ export async function POST(req: NextRequest) {
       const now = new Date();
       const cursor = new Date(startDate.getFullYear(), startDate.getMonth(), dueDay);
       if (cursor < startDate) cursor.setMonth(cursor.getMonth() + step);
-      let guard = 0;
-      while (cursor <= endDate && guard < 240) {
+      let guardCount = 0;
+      while (cursor <= endDate && guardCount < 240) {
         const isPast = cursor < now;
         duesData.push({
           agencyId, leaseId: lease.id, propertyId: body.propertyId, tenantId: body.tenantId,
@@ -144,13 +162,22 @@ export async function POST(req: NextRequest) {
           status: isPast ? "LATE" : "UPCOMING",
         });
         cursor.setMonth(cursor.getMonth() + step);
-        guard++;
+        guardCount++;
       }
       if (duesData.length) {
-        await tx.due.createMany({ data: duesData });
+        // skipDuplicates : deux créations concurrentes du même bail ne doublent pas
+        // les échéances — non supporté par SQLite (édition Bureau) → conditionnel
+        const skipDup = !/^file:/i.test(process.env.DATABASE_URL ?? "");
+        await tx.due.createMany({
+          data: duesData,
+          ...(skipDup ? { skipDuplicates: true } : {}),
+        } as any);
       }
       return { lease, duesCreated: duesData.length };
     });
+
+    // Statut du parent (immeuble) recalculé : PARTIALLY_RENTED dynamique
+    await refreshParentRentalStatus(db, agencyId, body.propertyId);
 
     await writeAudit(db, {
       action: "CREATE",
@@ -162,6 +189,9 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ id: lease.id, duesCreated }, { status: 201 });
   } catch (e) {
+    if (e instanceof BusinessError) {
+      return NextResponse.json({ error: e.message }, { status: e.status });
+    }
     console.error(e);
     return NextResponse.json({ error: "Erreur de création du bail" }, { status: 500 });
   }

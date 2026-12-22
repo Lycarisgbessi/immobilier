@@ -31,10 +31,11 @@ export async function POST(req: NextRequest) {
     await db.$transaction([
       db.user.update({
         where: { id: reset.userId },
-        data: { password: hashPassword(password) },
+        data: { password: hashPassword(password), sessionVersion: { increment: 1 } },
       }),
       db.passwordReset.update({ where: { id: reset.id }, data: { usedAt: new Date() } }),
     ]);
+    // sessionVersion++ : les sessions ouvertes avant la réinitialisation sont révoquées.
     await writeAudit(db, {
       action: "UPDATE",
       entity: "User",

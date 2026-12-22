@@ -3,7 +3,12 @@ import { db } from "@/lib/db";
 import { getAgencyId, getScope, assertUnlocked, PeriodLockedError } from "@/lib/agency";
 import { getSessionUser, isStaff } from "@/lib/auth";
 import { writeAudit } from "@/lib/audit";
+import { BusinessError } from "@/lib/errors";
+import { optionalEnum, bounded, requirePositiveAmount, parseFlexibleDate } from "@/lib/validate";
+import { transaction, createTxWithBalance } from "@/lib/treasury";
+import { refreshParentRentalStatus } from "@/lib/property-status";
 import { computeAllMetrics } from "@/lib/calc";
+import { SALE_STATUS, SALE_PAYMENT_MODES } from "@/lib/constants";
 
 async function requireStaff(): Promise<NextResponse | null> {
   const user = await getSessionUser();
@@ -63,30 +68,36 @@ export async function POST(req: NextRequest) {
 
     const agencyId = await getAgencyId();
     const body = await req.json();
-    if (!body.propertyId || !body.buyerName) {
-      return NextResponse.json({ error: "Bien et acheteur requis" }, { status: 400 });
+    const buyerName = String(body.buyerName ?? "").trim().slice(0, 200);
+    if (!body.propertyId || !buyerName) {
+      throw new BusinessError("Bien et acheteur requis");
     }
     const property = await db.property.findFirst({
       where: { id: body.propertyId, agencyId },
       select: { id: true },
     });
-    if (!property) return NextResponse.json({ error: "Bien introuvable" }, { status: 404 });
-    const status = body.status || "SOLD";
+    if (!property) throw new BusinessError("Bien introuvable", 404);
+    const status = optionalEnum(SALE_STATUS, body.status, "Statut") ?? "SOLD";
+    const paymentMode = optionalEnum(SALE_PAYMENT_MODES, body.paymentMode, "Mode de paiement") ?? "CASH";
     const salePrice = Number(body.salePrice);
     if (status === "SOLD" && (!Number.isFinite(salePrice) || salePrice <= 0)) {
-      return NextResponse.json({ error: "Prix de vente requis" }, { status: 400 });
+      throw new BusinessError("Prix de vente requis");
+    }
+    const listPrice = body.listPrice != null && body.listPrice !== "" ? Number(body.listPrice) : null;
+    if (listPrice != null && !Number.isFinite(listPrice)) {
+      throw new BusinessError("Prix affiché invalide");
     }
     const saleData = {
-      agencyId, propertyId: body.propertyId, buyerName: String(body.buyerName),
-      buyerPhone: body.buyerPhone || null, buyerEmail: body.buyerEmail || null,
-      listPrice: body.listPrice ? Number(body.listPrice) : null,
-      listDate: body.listDate ? new Date(body.listDate) : null,
+      agencyId, propertyId: body.propertyId, buyerName,
+      buyerPhone: bounded(body.buyerPhone, 40), buyerEmail: bounded(body.buyerEmail, 200),
+      listPrice,
+      listDate: parseFlexibleDate(body.listDate),
       salePrice: Number.isFinite(salePrice) ? salePrice : 0,
-      saleDate: body.saleDate ? new Date(body.saleDate) : new Date(),
-      fees: Number(body.fees) || 0,
-      paymentMode: body.paymentMode || "CASH",
+      saleDate: parseFlexibleDate(body.saleDate) ?? new Date(),
+      fees: Math.max(0, Number(body.fees) || 0),
+      paymentMode,
       status,
-      notes: body.notes || null,
+      notes: bounded(body.notes, 1000),
     };
 
     // Verrouillage de période : pas de vente (ni mouvement IN) datée avant lockedUntil
@@ -102,6 +113,19 @@ export async function POST(req: NextRequest) {
     const prevStatus = existing?.status ?? null;
     let sale;
     if (existing) {
+      // Garde exactitude : le nouveau prix ne peut pas être inférieur au total
+      // déjà planifié dans l'échéancier (sur-planification incohérente).
+      const planned = await db.saleInstallment.aggregate({
+        where: { saleId: existing.id, agencyId },
+        _sum: { amount: true },
+      });
+      const plannedTotal = planned._sum.amount ?? 0;
+      if (saleData.salePrice > 0 && saleData.salePrice < plannedTotal) {
+        throw new BusinessError(
+          `Prix de vente incompatible : ${plannedTotal.toLocaleString("fr-FR")} GNF sont déjà planifiés dans l'échéancier. Annulez des échéances d'abord.`,
+          409
+        );
+      }
       sale = await db.sale.update({ where: { id: existing.id }, data: saleData });
     } else {
       sale = await db.sale.create({ data: saleData });
@@ -120,6 +144,9 @@ export async function POST(req: NextRequest) {
         await db.lease.update({ where: { id: l.id }, data: { status: "ENDED" } });
         await db.due.deleteMany({ where: { leaseId: l.id, status: "UPCOMING", agencyId } });
       }
+      if (activeLeases.length) {
+        await refreshParentRentalStatus(db, agencyId, body.propertyId);
+      }
       // Mouvement financier — entrée du prix de vente. Une seule fois par vente
       // (ni à la création si LISTED, ni en double si déjà SOLD). Pour une vente
       // ÉCHELONNÉE (INSTALLMENTS), aucun Tx automatique : la trésorerie s'alimente
@@ -133,14 +160,22 @@ export async function POST(req: NextRequest) {
         select: { id: true },
       });
       if (!wasSold && !existingTx && saleData.paymentMode !== "INSTALLMENTS" && paidInstallments === 0) {
-        await db.tx.create({
-          data: {
-            agencyId, propertyId: body.propertyId, accountId: body.accountId || null,
-            type: "IN", category: "VENTE", label: `Prix de vente — ${body.propertyName ?? "bien"}`,
-            amount: saleData.salePrice, currency: "GNF",
-            date: saleData.saleDate, refType: "SALE", refId: sale.id,
-          },
-        });
+        // Helper de trésorerie : compte validé dans l'agence + solde ajusté
+        await transaction(db, (tx) =>
+          createTxWithBalance(tx, {
+            agencyId,
+            propertyId: body.propertyId,
+            accountId: body.accountId ? String(body.accountId) : null,
+            type: "IN",
+            category: "VENTE",
+            label: `Prix de vente — ${bounded(body.propertyName, 200) ?? "bien"}`,
+            amount: saleData.salePrice,
+            currency: "GNF",
+            date: saleData.saleDate,
+            refType: "SALE",
+            refId: sale.id,
+          })
+        );
       }
     } else if (status === "LISTED") {
       await db.property.updateMany({
@@ -161,6 +196,9 @@ export async function POST(req: NextRequest) {
   } catch (e) {
     const lr = lockedResponse(e);
     if (lr) return lr;
+    if (e instanceof BusinessError) {
+      return NextResponse.json({ error: e.message }, { status: e.status });
+    }
     console.error(e);
     return NextResponse.json({ error: "Erreur d'enregistrement" }, { status: 500 });
   }

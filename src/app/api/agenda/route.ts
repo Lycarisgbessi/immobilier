@@ -18,6 +18,8 @@ export async function GET(req: NextRequest) {
     const days = Math.min(180, Math.max(1, parseInt(sp.get("days") ?? "30", 10) || 30));
     const now = new Date();
     const horizon = new Date(now.getTime() + days * 24 * 3600_000);
+    // Les retards très anciens ne polluent pas l'agenda : fenêtre glissante de 90 j
+    const lateFloor = new Date(now.getTime() - 90 * 24 * 3600_000);
 
     const ownerProp = ownerId
       ? { OR: [{ ownerId }, { parent: { ownerId } }] }
@@ -43,7 +45,13 @@ export async function GET(req: NextRequest) {
       },
     });
     for (const d of dues) {
-      if (d.status !== "LATE" && (d.dueDate < now || d.dueDate > horizon)) continue;
+      if (d.dueDate > horizon) continue;
+      if (d.status === "LATE") {
+        // Retard : affiché seulement s'il date de moins de 90 jours
+        if (d.dueDate < lateFloor) continue;
+      } else if (d.dueDate < now) {
+        continue;
+      }
       const tenant = d.lease?.tenant?.name ?? "—";
       const property = d.lease?.property?.name ?? "—";
       events.push({

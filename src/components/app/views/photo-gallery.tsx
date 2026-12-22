@@ -19,7 +19,8 @@ import { fmtDate } from "@/lib/format";
 
 export interface PropertyPhoto {
   id: string;
-  dataUrl: string;
+  /** URL binaire servie par l'API (auth cookie) — plus aucun dataUrl dans les listes */
+  rawUrl: string;
   caption: string | null;
   sort: number;
   createdAt: string;
@@ -223,14 +224,14 @@ export function PhotoGallery({
       ) : (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
           {photos.map((photo, i) => {
-            const isMain = photo.dataUrl === mainPhotoUrl;
+            const isMain = photo.rawUrl === mainPhotoUrl;
             return (
               <div
                 key={photo.id}
                 className="group relative aspect-square overflow-hidden rounded-[10px] border bg-secondary"
               >
                 <img
-                  src={photo.dataUrl}
+                  src={photo.rawUrl}
                   alt={photo.caption ?? `Photo ${i + 1}`}
                   loading="lazy"
                   className="size-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
@@ -257,7 +258,7 @@ export function PhotoGallery({
                   <div className="absolute right-1.5 top-1.5 flex gap-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
                     {!isMain && onSetMain && (
                       <button
-                        onClick={() => onSetMain(photo.dataUrl)}
+                        onClick={() => onSetMain(photo.rawUrl)}
                         className="flex size-7 items-center justify-center rounded-md bg-white/85 text-[#1a1a1a] transition-opacity hover:opacity-80"
                         title="Définir comme photo principale"
                         aria-label="Définir comme photo principale"
@@ -293,11 +294,11 @@ export function PhotoGallery({
                 <DialogDescription>
                   Photo {openIndex} / {photos.length}
                   {openPhoto.createdAt ? ` · ajoutée le ${fmtDate(openPhoto.createdAt)}` : ""}
-                  {openPhoto.dataUrl === mainPhotoUrl ? " · photo principale" : ""}
+                  {openPhoto.rawUrl === mainPhotoUrl ? " · photo principale" : ""}
                 </DialogDescription>
               </DialogHeader>
               <img
-                src={openPhoto.dataUrl}
+                src={openPhoto.rawUrl}
                 alt={openPhoto.caption ?? "Photo du bien"}
                 className="max-h-[58vh] w-full rounded-md border bg-secondary object-contain"
               />
@@ -311,8 +312,8 @@ export function PhotoGallery({
               <DialogFooter className="gap-2 sm:justify-between">
                 {canWrite ? (
                   <div className="flex flex-wrap items-center gap-2">
-                    {openPhoto.dataUrl !== mainPhotoUrl && onSetMain && (
-                      <Button variant="outline" onClick={() => onSetMain(openPhoto.dataUrl)}>
+                    {openPhoto.rawUrl !== mainPhotoUrl && onSetMain && (
+                      <Button variant="outline" onClick={() => onSetMain(openPhoto.rawUrl)}>
                         <Star className="size-4" /> Définir comme photo principale
                       </Button>
                     )}

@@ -15,7 +15,8 @@ export type ViewKey =
   | "documents"
   | "reports"
   | "ai"
-  | "settings";
+  | "settings"
+  | "saas";
 
 export type CreateKind =
   | "property"
@@ -44,7 +45,7 @@ interface AppState {
   paletteOpen: boolean;
   sidebarCollapsed: boolean;
   createKind: CreateKind | null;
-  aiSeed: string | null; // question pré-remplie pour l'assistant IA
+  aiSeed: string | null; // question pré-remplie pour l'assistant IA (réservé)
   setView: (
     v: ViewKey,
     opts?: {
@@ -60,7 +61,6 @@ interface AppState {
   openPalette: (open: boolean) => void;
   toggleSidebar: () => void;
   openCreate: (kind: CreateKind | null) => void;
-  askAi: (question: string) => void;
 }
 
 export const useApp = create<AppState>((set) => ({
@@ -90,5 +90,4 @@ export const useApp = create<AppState>((set) => ({
   openPalette: (paletteOpen) => set({ paletteOpen }),
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
   openCreate: (createKind) => set({ createKind }),
-  askAi: (aiSeed) => set({ view: "ai", aiSeed }),
 }));

@@ -3,6 +3,9 @@ import { db } from "@/lib/db";
 import { getAgencyId, assertUnlocked, PeriodLockedError } from "@/lib/agency";
 import { getSessionUser, isStaff } from "@/lib/auth";
 import { writeAudit } from "@/lib/audit";
+import { BusinessError } from "@/lib/errors";
+import { bounded, boundedRequired, requirePositiveAmount, parseFlexibleDate } from "@/lib/validate";
+import { createTxWithBalance } from "@/lib/treasury";
 
 async function requireStaff(): Promise<NextResponse | null> {
   const user = await getSessionUser();
@@ -71,23 +74,19 @@ export async function POST(req: NextRequest) {
 
     const agencyId = await getAgencyId();
     const body = await req.json();
-    if (!body.type || !body.label || !body.amount) {
-      return NextResponse.json({ error: "Type, libellé et montant requis" }, { status: 400 });
+    const type = String(body.type ?? "");
+    if (!["IN", "OUT"].includes(type)) {
+      throw new BusinessError("Type de mouvement invalide");
     }
+    const label = boundedRequired(body.label, "Libellé", 200);
+    const amount = requirePositiveAmount(body.amount, "Montant");
     const currency = body.currency || "GNF";
     let rate = 1;
     if (currency !== "GNF") {
       const fx = await db.fxRate.findFirst({ where: { agencyId, code: currency } });
       rate = fx?.rate ?? 1;
     }
-    const amount = Number(body.amount);
-    if (!Number.isFinite(amount) || amount <= 0) {
-      return NextResponse.json({ error: "Montant invalide" }, { status: 400 });
-    }
-    if (!["IN", "OUT"].includes(body.type)) {
-      return NextResponse.json({ error: "Type de mouvement invalide" }, { status: 400 });
-    }
-    const txDate = body.date ? new Date(body.date) : new Date();
+    const txDate = parseFlexibleDate(body.date) ?? new Date();
     // Verrouillage de période : pas d'écriture rétroactive
     try {
       await assertUnlocked(txDate);
@@ -96,45 +95,37 @@ export async function POST(req: NextRequest) {
       if (lr) return lr;
       throw e;
     }
-    let accountId: string | null = null;
-    if (body.accountId) {
-      const account = await db.account.findFirst({
-        where: { id: body.accountId, agencyId },
-        select: { id: true },
-      });
-      if (!account) return NextResponse.json({ error: "Compte introuvable" }, { status: 404 });
-      accountId = account.id;
-    }
-    const signed = body.type === "IN" ? amount * rate : -(amount * rate);
-    const tx = await db.$transaction(async (t) => {
-      const created = await t.tx.create({
-        data: {
-          agencyId, propertyId: body.propertyId || null, accountId,
-          type: body.type, category: body.category || "OTHER", label: String(body.label),
-          amount: amount * rate, currency: "GNF",
-          date: txDate,
-          refType: body.refType || "OTHER", notes: body.notes || null,
-        },
-      });
-      if (accountId) {
-        await t.account.update({
-          where: { id: accountId },
-          data: { balance: { increment: signed } },
-        });
-      }
-      return created;
-    });
+    // Mouvement + solde du compte dans la même transaction — helper unique
+    // (compte validé dans l'agence ; 404 sinon).
+    const created = await db.$transaction((t) =>
+      createTxWithBalance(t, {
+        agencyId,
+        propertyId: body.propertyId || null,
+        accountId: body.accountId ? String(body.accountId) : null,
+        type: type as "IN" | "OUT",
+        category: bounded(body.category, 60) || "OTHER",
+        label,
+        amount: amount * rate,
+        currency: "GNF",
+        date: txDate,
+        refType: bounded(body.refType, 30) || "OTHER",
+        notes: bounded(body.notes, 500),
+      })
+    );
     await writeAudit(db, {
       action: "CREATE",
       entity: "Tx",
-      entityId: tx.id,
-      label: String(body.label),
-      details: { type: body.type, category: body.category || "OTHER", amount: amount * rate, date: txDate.toISOString() },
+      entityId: created.id,
+      label,
+      details: { type, category: created.category, amount: amount * rate, date: txDate.toISOString() },
     });
-    return NextResponse.json({ id: tx.id }, { status: 201 });
+    return NextResponse.json({ id: created.id }, { status: 201 });
   } catch (e) {
     const lr = lockedResponse(e);
     if (lr) return lr;
+    if (e instanceof BusinessError) {
+      return NextResponse.json({ error: e.message }, { status: e.status });
+    }
     console.error(e);
     return NextResponse.json({ error: "Erreur de création" }, { status: 500 });
   }

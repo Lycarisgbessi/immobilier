@@ -1,9 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { getAgencyId } from "@/lib/agency";
+import { transaction } from "@/lib/treasury";
+import { getAgencyId, getScope } from "@/lib/agency";
 import { getSessionUser, isStaff } from "@/lib/auth";
 import { writeAudit } from "@/lib/audit";
+import { BusinessError } from "@/lib/errors";
 import { nextInvoiceNumber } from "@/lib/invoice";
+import { INVOICE_STATUS } from "@/lib/constants";
 import type { InvoiceTax, InvoiceLine } from "@/lib/types";
 
 type Params = { params: Promise<{ id: string }> };
@@ -29,9 +32,21 @@ function safeParseRefs(refsJson: string | null): { chargeIds?: string[] } | null
 export async function GET(_req: NextRequest, { params }: Params) {
   try {
     const { id } = await params;
-    const agencyId = await getAgencyId();
+    const { agencyId, ownerId } = await getScope();
+    // Cloisonnement propriétaire : facture rattachée à ses biens (ou unités) uniquement
     const inv = await db.invoice.findFirst({
-      where: { id, agencyId },
+      where: {
+        id,
+        agencyId,
+        ...(ownerId
+          ? {
+              OR: [
+                { property: { OR: [{ ownerId }, { parent: { ownerId } }] } },
+                { lease: { property: { OR: [{ ownerId }, { parent: { ownerId } }] } } },
+              ],
+            }
+          : {}),
+      },
       include: {
         lease: { select: { tenant: { select: { name: true } } } },
         property: { select: { name: true } },
@@ -77,7 +92,14 @@ export async function PATCH(req: NextRequest, { params }: Params) {
       if (inv.status === "CANCELLED") {
         return NextResponse.json({ error: "Proforma annulée — conversion impossible" }, { status: 400 });
       }
-      const created = await db.$transaction(async (tx) => {
+      // Anti double facturation : une proforma déjà convertie ne l'est pas deux fois
+      if ((inv.notes ?? "").includes("Convertie en ")) {
+        return NextResponse.json(
+          { error: "Cette proforma a déjà été convertie en facture — conversion unique." },
+          { status: 409 }
+        );
+      }
+      const created = await transaction(db, async (tx) => {
         const number = await nextInvoiceNumber(tx, agencyId, "INVOICE");
         const newInvoice = await tx.invoice.create({
           data: {
@@ -123,21 +145,28 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     }
 
     if (body.status) {
+      const status = String(body.status);
+      if (!(INVOICE_STATUS as Record<string, string>)[status]) {
+        throw new BusinessError("Valeur invalide pour « Statut »");
+      }
       const updated = await db.invoice.updateMany({
         where: { id, agencyId },
-        data: { status: body.status },
+        data: { status },
       });
       if (updated.count > 0) {
         await writeAudit(db, {
           action: "STATUS",
           entity: "Invoice",
           entityId: id,
-          label: `Facture → ${body.status}`,
+          label: `Facture → ${status}`,
         });
       }
     }
     return NextResponse.json({ ok: true });
   } catch (e) {
+    if (e instanceof BusinessError) {
+      return NextResponse.json({ error: e.message }, { status: e.status });
+    }
     console.error(e);
     return NextResponse.json({ error: "Erreur de mise à jour" }, { status: 500 });
   }

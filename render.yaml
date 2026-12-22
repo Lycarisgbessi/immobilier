@@ -1,0 +1,40 @@
+# ————— Render Blueprint — Domaine (SaaS hébergé) —————
+# Déploiement : Render → New → Blueprint → choisir ce dépôt GitHub.
+# Les variables marquées sync: false se renseignent dans le tableau de bord
+# Render avant le premier déploiement (Environment → Add Environment Variable).
+#
+# ⚠️ DATABASE_URL / DIRECT_URL : utiliser l'URL DIRECTE Neon
+#    (celle SANS « -pooler ») — le pooler casse les transactions Prisma (P2028).
+#    Ex. postgresql://user:PASS@ep-xxxx.c-x.aws.neon.tech/neondb?sslmode=require
+
+services:
+  - type: web
+    name: domaine-app
+    runtime: node
+    plan: starter            # free possible au détriment du démarrage à froid
+    region: frankfurt        # le plus proche de la Guinée chez Render (UE)
+    branch: main
+    autoDeploy: true         # chaque push main = déploiement
+
+    buildCommand: npm ci --include=dev --legacy-peer-deps && npx prisma generate && npm run build
+    # output "standalone" : server.js écoute sur $PORT injecté par Render
+    startCommand: node .next/standalone/server.js
+
+    healthCheckPath: /api/bootstrap
+    envVars:
+      - key: NODE_VERSION
+        value: 22.11.0
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: DIRECT_URL
+        sync: false
+      # Secret JWT de la sync offline-first — généré une fois par Render.
+      # ⚠️ Le régénérer invalide les JWT des clients (re-connexion requise).
+      - key: JWT_SECRET
+        generateValue: true
+      # Cookies de session : « secure » automatique (NODE_ENV=production + HTTPS Render)
+      # Jeu de démonstration si la base est vide ("1" pour bloquer en production)
+      - key: DISABLE_DEMO_SEED
+        sync: false

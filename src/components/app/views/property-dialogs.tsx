@@ -206,15 +206,21 @@ export function DocDialog({
   const [busy, setBusy] = React.useState(false);
   const set = (k: string, v: string) => setForm((f) => ({ ...f, [k]: v }));
 
+  // Réinitialisation à chaque ouverture : aucun brouillon résiduel
+  React.useEffect(() => {
+    if (open) {
+      setForm({ name: "", category: "OTHER", docDate: "", expiryDate: "", tags: "", comment: "" });
+      setFile(null);
+    }
+  }, [open]);
+
   function pickFile(f: File | null) {
     if (!f) return;
     if (f.size > MAX_INLINE) {
+      // Fichier volumineux : métadonnées seules (le dataUrl n'est PAS lu —
+      // même comportement que la vue Documents, pas d'upload tenté pour rien)
       toast.info("Fichier volumineux : seules les métadonnées seront enregistrées (démo).");
-      const reader = new FileReader();
-      reader.onload = () => {
-        setFile({ name: f.name, mime: f.type, size: f.size, data: String(reader.result) });
-      };
-      reader.readAsDataURL(f);
+      setFile({ name: f.name, mime: f.type, size: f.size, data: "" });
     } else {
       const reader = new FileReader();
       reader.onload = () => setFile({ name: f.name, mime: f.type, size: f.size, data: String(reader.result) });
@@ -268,7 +274,7 @@ export function DocDialog({
             <span className="text-[13px] font-medium">
               {file ? file.name : "Glisser un fichier ou cliquer pour parcourir"}
             </span>
-            <span className="text-[11.5px] text-muted-foreground">PDF, image, Word, Excel — facultatif</span>
+            <span className="text-[11.5px] text-muted-foreground">PDF ou image (jpeg, png, webp, gif) — facultatif</span>
             <input type="file" className="hidden" onChange={(e) => pickFile(e.target.files?.[0] ?? null)} />
           </label>
           <Field label="Nom du document" required className="col-span-2">

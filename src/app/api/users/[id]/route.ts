@@ -82,6 +82,8 @@ export async function PATCH(req: NextRequest, { params }: Params) {
         );
       }
       data.password = hashPassword(password);
+      // Révocation immédiate des sessions existantes du compte ciblé
+      data.sessionVersion = { increment: 1 };
     }
 
     // Interdiction de se désactiver soi-même

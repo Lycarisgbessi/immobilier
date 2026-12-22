@@ -1,0 +1,32 @@
+==========================================================
+  DOMAINE — Gestion immobilere (edition Bureau)
+==========================================================
+
+DEMARRAGE
+  1. Double-cliquez sur  launcher.bat
+  2. Votre navigateur s'ouvre sur http://localhost:3000
+  3. L'application tourne 100% en local : aucune donnee ne quitte
+     cet ordinateur. Elle fonctionne avec ou sans Internet.
+
+DONNEES
+  Stockees ici (ne jamais supprimer ce dossier) :
+  %APPDATA%\Domaine\data\domaine.db
+
+  Sauvegardez regulierement :
+  Parametres -> Telecharger la sauvegarde (JSON)
+
+MISES A JOUR
+  Parametres -> Application -> « Verifier les mises a jour »
+  Besoin d'Internet uniquement pour ce point ; si une mise a jour
+  est disponible : Telecharger -> Redemarrer et appliquer.
+  Le redemarrage est automatique et ne touche pas vos donnees.
+
+ARRET
+  Fermez la fenetre noire (console) de l'application.
+
+REMARQUES TECHNIQUES
+  - Le serveur local n'ecoute que sur cette machine (127.0.0.1).
+  - Journal technique : %APPDATA%\Domaine\updates\prestart.log
+  - En cas de probleme : relancez launcher.bat ; les mises a jour
+    interrompues sont rejouees ou annulees sans perte de donnees.
+==========================================================

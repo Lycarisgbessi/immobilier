@@ -3,6 +3,8 @@ import { db } from "@/lib/db";
 import { getAgencyId, assertUnlocked, PeriodLockedError } from "@/lib/agency";
 import { getSessionUser, isStaff } from "@/lib/auth";
 import { writeAudit } from "@/lib/audit";
+import { parseFlexibleDate } from "@/lib/validate";
+import { transaction, createTxWithBalance } from "@/lib/treasury";
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -55,10 +57,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
       if (!Number.isFinite(amount) || amount <= 0) {
         return NextResponse.json({ error: "Montant de la charge invalide" }, { status: 400 });
       }
-      const date = body.date ? new Date(body.date) : incident.resolvedAt ?? new Date();
-      if (!Number.isFinite(date.getTime())) {
-        return NextResponse.json({ error: "Date invalide" }, { status: 400 });
-      }
+      const date = parseFlexibleDate(body.date) ?? incident.resolvedAt ?? new Date();
       try {
         await assertUnlocked(date);
       } catch (e) {
@@ -68,7 +67,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
       }
       const category = body.category ? String(body.category) : "MAINTENANCE";
       const paid = !!body.paid;
-      const result = await db.$transaction(async (tx) => {
+      const result = await transaction(db, async (tx) => {
         const charge = await tx.charge.create({
           data: {
             agencyId, propertyId: incident.propertyId!, category,
@@ -79,6 +78,23 @@ export async function PATCH(req: NextRequest, { params }: Params) {
             notes: `Issue de l'intervention « ${incident.title} »`,
           },
         });
+        // Charge créée PAYÉE → sortie de trésorerie immédiate (refId charge),
+        // sinon elle serait comptée comme dépense réelle sans jamais sortir de caisse.
+        if (paid) {
+          await createTxWithBalance(tx, {
+            agencyId,
+            propertyId: incident.propertyId,
+            accountId: null,
+            type: "OUT",
+            category,
+            label: incident.title.slice(0, 160),
+            amount,
+            currency: "GNF",
+            date: date > new Date() ? new Date() : date,
+            refType: "CHARGE",
+            refId: charge.id,
+          });
+        }
         const updated = await tx.incident.update({
           where: { id: incident.id },
           data: { chargeId: charge.id, cost: amount, status: "RESOLVED", resolvedAt: new Date() },
@@ -90,7 +106,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
         entity: "Charge",
         entityId: result.charge.id,
         label: result.charge.label,
-        details: { fromIncident: incident.id, amount, status: result.charge.status },
+        details: { fromIncident: incident.id, amount, status: result.charge.status, treasuryOut: paid },
       });
       return NextResponse.json({ chargeId: result.charge.id, status: result.updated.status });
     }
@@ -112,9 +128,17 @@ export async function PATCH(req: NextRequest, { params }: Params) {
       data.severity = body.severity;
     }
     if (body.reportedAt !== undefined) {
-      const d = new Date(body.reportedAt);
-      if (!Number.isFinite(d.getTime())) {
+      const d = parseFlexibleDate(body.reportedAt);
+      if (!d) {
         return NextResponse.json({ error: "Date invalide" }, { status: 400 });
+      }
+      // Verrouillage de période : pas de ré-antidatage avant lockedUntil
+      try {
+        await assertUnlocked(d);
+      } catch (e) {
+        const lr = lockedResponse(e);
+        if (lr) return lr;
+        throw e;
       }
       data.reportedAt = d;
     }

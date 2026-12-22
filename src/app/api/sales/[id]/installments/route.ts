@@ -3,6 +3,7 @@ import { db } from "@/lib/db";
 import { getScope } from "@/lib/agency";
 import { getSessionUser, isStaff } from "@/lib/auth";
 import { writeAudit } from "@/lib/audit";
+import { parseFlexibleDate } from "@/lib/validate";
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -66,7 +67,7 @@ export async function POST(req: NextRequest, { params }: Params) {
 
     if (mode === "manual") {
       const amount = Number(body.amount);
-      const dueDate = body.dueDate ? new Date(body.dueDate) : null;
+      const dueDate = parseFlexibleDate(body.dueDate);
       if (!Number.isFinite(amount) || amount <= 0) {
         return NextResponse.json({ error: "Montant invalide" }, { status: 400 });
       }
@@ -116,7 +117,7 @@ export async function POST(req: NextRequest, { params }: Params) {
       return NextResponse.json({ error: "Mensualité trop faible" }, { status: 400 });
     }
 
-    const startDate = body.startDate ? new Date(body.startDate) : new Date();
+    const startDate = parseFlexibleDate(body.startDate) ?? new Date();
     if (!Number.isFinite(startDate.getTime())) {
       return NextResponse.json({ error: "Date de départ invalide" }, { status: 400 });
     }

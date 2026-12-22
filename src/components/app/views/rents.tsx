@@ -963,9 +963,11 @@ export function RentsView() {
               emptyTitle="Aucun paiement enregistré"
               emptyHint="Les encaissements effectués apparaissent ici avec leur quittance."
               emptyAction={
-                <Button onClick={() => setFreeOpen(true)}>
-                  <Banknote className="size-4" /> Encaisser
-                </Button>
+                canWrite ? (
+                  <Button onClick={() => setFreeOpen(true)}>
+                    <Banknote className="size-4" /> Encaisser
+                  </Button>
+                ) : undefined
               }
             />
           </SectionCard>

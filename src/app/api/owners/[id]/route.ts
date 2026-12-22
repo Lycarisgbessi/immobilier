@@ -3,6 +3,9 @@ import { db } from "@/lib/db";
 import { getAgencyId } from "@/lib/agency";
 import { getSessionUser, isAdmin, isStaff } from "@/lib/auth";
 import { writeAudit } from "@/lib/audit";
+import { BusinessError } from "@/lib/errors";
+import { optionalEnum, bounded } from "@/lib/validate";
+import { OWNER_TYPES } from "@/lib/constants";
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -33,13 +36,16 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     const agencyId = await getAgencyId();
     const body = await req.json();
     const data: Record<string, unknown> = {};
-    if (body.name !== undefined && String(body.name).trim() !== "") data.name = body.name;
-    for (const f of ["type", "email", "phone", "address", "notes"]) {
-      if (body[f] !== undefined) data[f] = body[f] || null;
+    const name = bounded(body.name, 200);
+    if (name) data.name = name;
+    const type = optionalEnum(OWNER_TYPES, body.type, "Type");
+    if (type) data.type = type;
+    for (const [f, max] of [["email", 200], ["phone", 40], ["address", 300], ["notes", 2000]] as const) {
+      if (body[f] !== undefined) data[f] = bounded(body[f], max);
     }
     if (Object.keys(data).length === 0) return NextResponse.json({ ok: true });
     const res = await db.owner.updateMany({ where: { id, agencyId }, data: data as never });
-    if (res.count === 0) return NextResponse.json({ error: "Propriétaire introuvable" }, { status: 404 });
+    if (res.count === 0) throw new BusinessError("Propriétaire introuvable", 404);
     await writeAudit(db, {
       action: "UPDATE",
       entity: "Owner",
@@ -49,6 +55,9 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     });
     return NextResponse.json({ ok: true });
   } catch (e) {
+    if (e instanceof BusinessError) {
+      return NextResponse.json({ error: e.message }, { status: e.status });
+    }
     console.error(e);
     return NextResponse.json({ error: "Erreur de mise à jour" }, { status: 500 });
   }

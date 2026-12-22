@@ -3,8 +3,9 @@ generator client {
 }
 
 datasource db {
-  provider = "sqlite"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
 }
 
 // ————————————————————————————————————————————————————————————
@@ -22,12 +23,30 @@ model Agency {
   address        String?
   phone          String?
   email          String?
+  // ————— SaaS hébergé —————
+  // status : TRIAL (essai) | ACTIVE (conforme) | SUSPENDED (accès bloqué)
+  status         String    @default("ACTIVE")
+  plan           String    @default("FREE") // FREE | PRO
+  maxProperties  Int       @default(10)
+  maxUsers       Int       @default(3)
+  trialEndsAt    DateTime?
+  lastLoginAt    DateTime?
   legalMentions  String?
   invoicePrefix  String    @default("FA")
   receiptPrefix  String    @default("QU")
   invoiceCounter Int       @default(0) // compteur de numérotation quittances/factures (recalable en paramètres)
   auditRetentionDays Int   @default(365) // rétention du journal d'audit (0 = pas de purge automatique)
   lockedUntil    DateTime? // verrouillage de période : aucune écriture financière avant cette date
+
+  // SMTP — envoi d'e-mails (code de réinitialisation…). Vide = fonctionnalités
+  // e-mail désactivées (mode manuel : le code est transmis par l'agence).
+  smtpHost    String?
+  smtpPort    Int?
+  smtpUser    String?
+  smtpPass    String? // write-only : jamais renvoyé par l'API
+  smtpFrom    String?
+  smtpSecure  Boolean @default(true)
+
   createdAt      DateTime  @default(now())
 
   auditLogs AuditLog[]
@@ -62,10 +81,13 @@ model User {
   owner     Owner?   @relation(fields: [ownerId], references: [id]) // cloisonnement : un OWNER ne voit que son périmètre
   name      String
   email     String   @unique
-  password  String   @default("demo2026") // stocké HASHÉ (scrypt) — jamais en clair
-  role      String   @default("MANAGER") // SUPERADMIN | ADMIN | OWNER | MANAGER | ACCOUNTANT
-  active    Boolean  @default(true)
-  createdAt DateTime @default(now())
+  password  String   // stocké HASHÉ (scrypt) — jamais en clair, jamais de valeur par défaut
+  role          String   @default("MANAGER") // SUPERADMIN | ADMIN | OWNER | MANAGER | ACCOUNTANT
+  active        Boolean  @default(true)
+  // Version de session : incrémentée à chaque changement de mot de passe —
+  // invalide tous les cookies de session émis avant (révocation immédiate).
+  sessionVersion Int     @default(0)
+  createdAt     DateTime @default(now())
 
   passwordResets PasswordReset[]
 }
@@ -115,6 +137,9 @@ model Owner {
   createdAt  DateTime   @default(now())
   properties Property[]
   users      User[]
+  updatedAt   DateTime @updatedAt
+  deletedAt   DateTime?
+
 }
 
 model Property {
@@ -158,6 +183,8 @@ model Property {
   txs        Tx[]
   photos     PropertyPhoto[]
   incidents  Incident[]
+  deletedAt  DateTime?
+
 }
 
 // Galerie photos d'un bien (fichiers légers stockés inline, redimensionnés côté client)
@@ -192,6 +219,9 @@ model Doc {
   tags       String?
   comment    String?
   createdAt  DateTime  @default(now())
+  updatedAt    DateTime   @updatedAt
+  deletedAt   DateTime?
+
 }
 
 model Cost {
@@ -209,6 +239,9 @@ model Cost {
   vendor     String?
   notes      String?
   createdAt  DateTime @default(now())
+  updatedAt   DateTime   @updatedAt
+  deletedAt   DateTime?
+
 }
 
 model Charge {
@@ -231,6 +264,9 @@ model Charge {
   budget     Float?
   notes      String?
   createdAt  DateTime @default(now())
+  updatedAt   DateTime   @updatedAt
+  deletedAt   DateTime?
+
 }
 
 model Tenant {
@@ -250,6 +286,9 @@ model Tenant {
   createdAt  DateTime @default(now())
 
   leases Lease[]
+  updatedAt   DateTime @updatedAt
+  deletedAt   DateTime?
+
 }
 
 model Lease {
@@ -282,6 +321,9 @@ model Lease {
   invoices Invoice[]
 
   incidents Incident[]
+  updatedAt   DateTime @updatedAt
+  deletedAt   DateTime?
+
 }
 
 model Due {
@@ -300,6 +342,12 @@ model Due {
   createdAt  DateTime  @default(now())
 
   payments Payment[]
+
+  // Anti-doublon sous concurrence (deux régénérations d'échéancier simultanées)
+  @@unique([leaseId, dueDate])
+  updatedAt  DateTime @updatedAt
+  deletedAt  DateTime?
+
 }
 
 model Payment {
@@ -322,13 +370,17 @@ model Payment {
   invoiceId  String?
   invoice    Invoice?  @relation(fields: [invoiceId], references: [id])
   createdAt  DateTime  @default(now())
+  updatedAt    DateTime   @updatedAt
+  deletedAt   DateTime?
+
 }
 
 model Invoice {
   id          String   @id @default(cuid())
   agencyId    String
   agency      Agency   @relation(fields: [agencyId], references: [id])
-  number      String   @unique
+  // Numérotation unique PAR AGENCE (pas globalement — compatible multi-agences)
+  number      String
   type        String   @default("RECEIPT") // INVOICE|RECEIPT|PROFORMA|CREDIT|CHARGES
   leaseId     String?
   lease       Lease?    @relation(fields: [leaseId], references: [id])
@@ -351,6 +403,11 @@ model Invoice {
   createdAt   DateTime @default(now())
 
   payments Payment[]
+
+  @@unique([agencyId, number])
+  updatedAt  DateTime @updatedAt
+  deletedAt  DateTime?
+
 }
 
 model Sale {
@@ -373,6 +430,9 @@ model Sale {
   createdAt   DateTime @default(now())
 
   installments SaleInstallment[]
+  updatedAt   DateTime @updatedAt
+  deletedAt   DateTime?
+
 }
 
 // Échéancier d'encaissement d'une vente échelonnée (chaque encaissement génère un Tx IN)
@@ -389,6 +449,8 @@ model SaleInstallment {
   paidAt    DateTime?
   txId      String? // mouvement généré lors de l'encaissement (référence libre)
   createdAt DateTime  @default(now())
+  updatedAt DateTime @updatedAt
+  deletedAt DateTime?
 
   @@index([saleId, dueDate])
 }
@@ -411,6 +473,9 @@ model Tx {
   refId      String?
   notes      String?
   createdAt  DateTime  @default(now())
+  updatedAt    DateTime   @updatedAt
+  deletedAt   DateTime?
+
 }
 
 model Account {
@@ -422,6 +487,9 @@ model Account {
   balance  Float  @default(0)
 
   txs Tx[]
+  updatedAt   DateTime @updatedAt
+  deletedAt   DateTime?
+
 }
 
 model Tax {
@@ -432,6 +500,8 @@ model Tax {
   rate      Float // %
   appliesTo String  @default("RENT") // RENT|CHARGES|ALL
   active    Boolean @default(true)
+  updatedAt DateTime @updatedAt
+  deletedAt DateTime?
 }
 
 model FxRate {
@@ -441,6 +511,7 @@ model FxRate {
   code      String // USD, EUR...
   rate      Float // 1 unité = X GNF
   updatedAt DateTime @updatedAt
+  deletedAt DateTime?
 }
 
 // Intervention / incident sur un bien — convertible en charge du bien
@@ -463,4 +534,7 @@ model Incident {
   createdAt   DateTime  @default(now())
 
   @@index([agencyId, status])
+  deletedAt   DateTime?
+
+  updatedAt   DateTime @updatedAt
 }

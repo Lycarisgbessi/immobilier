@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { getAgencyId } from "@/lib/agency";
+import { getAgencyId, getScope } from "@/lib/agency";
 import { monthsBetween } from "@/lib/format";
 
 type Params = { params: Promise<{ id: string }> };
@@ -9,9 +9,16 @@ type Params = { params: Promise<{ id: string }> };
 export async function GET(_req: NextRequest, { params }: Params) {
   try {
     const { id } = await params;
-    const agencyId = await getAgencyId();
+    const { agencyId, ownerId } = await getScope();
     const sale = await db.sale.findFirst({
-      where: { id, agencyId },
+      where: {
+        id,
+        agencyId,
+        // Cloisonnement propriétaire : vente liée à ses biens (ou unités)
+        ...(ownerId
+          ? { property: { OR: [{ ownerId }, { parent: { ownerId } }] } }
+          : {}),
+      },
       include: { property: { select: { name: true, type: true, address: true, city: true } } },
     });
     if (!sale) return NextResponse.json({ error: "Vente introuvable" }, { status: 404 });

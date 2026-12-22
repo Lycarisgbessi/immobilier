@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { getAgencyId } from "@/lib/agency";
+import { getAgencyId, getScope } from "@/lib/agency";
 import { getSessionUser, isAdmin, isStaff } from "@/lib/auth";
 import { writeAudit } from "@/lib/audit";
+import { BusinessError } from "@/lib/errors";
+import { optionalEnum, bounded } from "@/lib/validate";
+import { TENANT_TYPES } from "@/lib/constants";
 import { daysBetween } from "@/lib/format";
 
 type Params = { params: Promise<{ id: string }> };
@@ -28,8 +31,17 @@ async function requireAdmin(): Promise<NextResponse | null> {
 export async function GET(_req: NextRequest, { params }: Params) {
   try {
     const { id } = await params;
-    const agencyId = await getAgencyId();
-    const t = await db.tenant.findFirst({ where: { id, agencyId } });
+    const { agencyId, ownerId } = await getScope();
+    // Cloisonnement propriétaire : locataire lié à ses biens uniquement
+    const t = await db.tenant.findFirst({
+      where: {
+        id,
+        agencyId,
+        ...(ownerId
+          ? { leases: { some: { property: { OR: [{ ownerId }, { parent: { ownerId } }] } } } }
+          : {}),
+      },
+    });
     if (!t) return NextResponse.json({ error: "Locataire introuvable" }, { status: 404 });
     const [leases, dues, payments] = await Promise.all([
       db.lease.findMany({
@@ -94,13 +106,19 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     const body = await req.json();
     const data: Record<string, unknown> = {};
     // name est non nullable : on n'accepte qu'une valeur non vide ; les autres champs peuvent être vidés
-    if (body.name !== undefined && String(body.name).trim() !== "") data.name = body.name;
-    for (const f of ["type", "email", "phone", "idNumber", "profession", "employer", "guarantor", "address", "notes"]) {
-      if (body[f] !== undefined) data[f] = body[f] || null;
+    const name = bounded(body.name, 200);
+    if (name) data.name = name;
+    const type = optionalEnum(TENANT_TYPES, body.type, "Type");
+    if (type) data.type = type;
+    for (const [f, max] of [
+      ["email", 200], ["phone", 40], ["idNumber", 100], ["profession", 200],
+      ["employer", 200], ["guarantor", 200], ["address", 300], ["notes", 2000],
+    ] as const) {
+      if (body[f] !== undefined) data[f] = bounded(body[f], max);
     }
     if (Object.keys(data).length === 0) return NextResponse.json({ ok: true });
     const res = await db.tenant.updateMany({ where: { id, agencyId }, data: data as never });
-    if (res.count === 0) return NextResponse.json({ error: "Locataire introuvable" }, { status: 404 });
+    if (res.count === 0) throw new BusinessError("Locataire introuvable", 404);
     await writeAudit(db, {
       action: "UPDATE",
       entity: "Tenant",
@@ -110,6 +128,9 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     });
     return NextResponse.json({ ok: true });
   } catch (e) {
+    if (e instanceof BusinessError) {
+      return NextResponse.json({ error: e.message }, { status: e.status });
+    }
     console.error(e);
     return NextResponse.json({ error: "Erreur de mise à jour" }, { status: 500 });
   }

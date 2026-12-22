@@ -5,6 +5,7 @@ import * as React from "react";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { apiGet, apiPost, apiPatch, apiDelete } from "@/lib/client";
+import { useApp } from "@/lib/store";
 import type { SaleItem, SaleDetail } from "@/lib/types";
 import {
   ACCOUNT_TYPES, SALE_STATUS, SALE_STATUS_TONE, SALE_PAYMENT_MODES, COST_CATEGORIES, label,
@@ -75,11 +76,22 @@ export function SalesView() {
   const [statusFilter, setStatusFilter] = React.useState<StatusFilter>("");
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
   const [installmentsSale, setInstallmentsSale] = React.useState<SaleItem | null>(null);
+  // Focus demandé par la palette de commandes (hit « vente ») : ouvre la fiche
+  const slotSaleId = useApp((s) => s.saleId);
 
   const { data, isLoading } = useQuery({
     queryKey: ["sales"],
     queryFn: () => apiGet<{ sales: SaleItem[] }>("/api/sales"),
   });
+
+  React.useEffect(() => {
+    if (slotSaleId) {
+      setSelectedId(slotSaleId);
+      // Slot consommé : permet de rouvrir la même vente via la palette
+      // (un store Zustand à valeur identique ne re-déclenche pas l'effet)
+      useApp.setState({ saleId: null });
+    }
+  }, [slotSaleId]);
 
   const sales = React.useMemo(() => data?.sales ?? [], [data]);
   const filtered = sales.filter((s) => !statusFilter || s.status === statusFilter);
@@ -251,7 +263,7 @@ export function SalesView() {
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
-            className={`"h-8 rounded-md border border-input bg-background px-2.5 text-[12.5px] focus-visible:outline-none focus-visible:border-primary/60 w-44" text-[12.5px]`}
+            className={`h-8 rounded-md border border-input bg-background px-2.5 text-[12.5px] focus-visible:outline-none focus-visible:border-primary/60 w-44 text-[12.5px]`}
             aria-label="Filtrer par statut"
           >
             <option value="">Tous les statuts</option>

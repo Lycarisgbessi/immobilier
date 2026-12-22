@@ -3,6 +3,8 @@ import { db } from "@/lib/db";
 import { getAgencyId, assertUnlocked, PeriodLockedError } from "@/lib/agency";
 import { getSessionUser, isStaff } from "@/lib/auth";
 import { writeAudit } from "@/lib/audit";
+import { BusinessError } from "@/lib/errors";
+import { transaction, deleteTxWithBalance } from "@/lib/treasury";
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -33,7 +35,7 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
     const { id } = await params;
     const agencyId = await getAgencyId();
     const cost = await db.cost.findFirst({ where: { id, agencyId } });
-    if (!cost) return NextResponse.json({ error: "Coût introuvable" }, { status: 404 });
+    if (!cost) throw new BusinessError("Coût introuvable", 404);
 
     // Verrouillage de période : coût d'une période clôturée non supprimable
     try {
@@ -44,9 +46,9 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
       throw e;
     }
 
-    await db.$transaction(async (tx) => {
-      // Les mouvements liés à ce coût sont supprimés avec lui (pas de mouvement fantôme)
-      await tx.tx.deleteMany({ where: { refType: "COST", refId: cost.id, agencyId } });
+    await transaction(db, async (tx) => {
+      // Mouvements liés supprimés avec restauration des soldes (pas de fantôme)
+      await deleteTxWithBalance(tx, { agencyId, refType: "COST", refId: cost.id });
       await tx.cost.delete({ where: { id: cost.id } });
     });
     await writeAudit(db, {
@@ -60,6 +62,9 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
   } catch (e) {
     const lr = lockedResponse(e);
     if (lr) return lr;
+    if (e instanceof BusinessError) {
+      return NextResponse.json({ error: e.message }, { status: e.status });
+    }
     console.error(e);
     return NextResponse.json({ error: "Erreur de suppression" }, { status: 500 });
   }

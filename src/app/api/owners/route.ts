@@ -3,6 +3,9 @@ import { db } from "@/lib/db";
 import { getAgencyId } from "@/lib/agency";
 import { getSessionUser, isStaff } from "@/lib/auth";
 import { writeAudit } from "@/lib/audit";
+import { BusinessError } from "@/lib/errors";
+import { optionalEnum, bounded, boundedRequired } from "@/lib/validate";
+import { OWNER_TYPES } from "@/lib/constants";
 
 async function requireStaff(): Promise<NextResponse | null> {
   const user = await getSessionUser();
@@ -43,22 +46,26 @@ export async function POST(req: NextRequest) {
 
     const agencyId = await getAgencyId();
     const body = await req.json();
-    if (!body.name) return NextResponse.json({ error: "Le nom est requis" }, { status: 400 });
     const owner = await db.owner.create({
       data: {
-        agencyId, name: String(body.name), type: body.type || "INDIVIDUAL",
-        email: body.email || null, phone: body.phone || null,
-        address: body.address || null, notes: body.notes || null,
+        agencyId,
+        name: boundedRequired(body.name, "Le nom", 200),
+        type: optionalEnum(OWNER_TYPES, body.type, "Type") ?? "INDIVIDUAL",
+        email: bounded(body.email, 200), phone: bounded(body.phone, 40),
+        address: bounded(body.address, 300), notes: bounded(body.notes, 2000),
       },
     });
     await writeAudit(db, {
       action: "CREATE",
       entity: "Owner",
       entityId: owner.id,
-      label: String(body.name),
+      label: owner.name,
     });
     return NextResponse.json({ id: owner.id }, { status: 201 });
   } catch (e) {
+    if (e instanceof BusinessError) {
+      return NextResponse.json({ error: e.message }, { status: e.status });
+    }
     console.error(e);
     return NextResponse.json({ error: "Erreur de création" }, { status: 500 });
   }

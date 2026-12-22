@@ -120,9 +120,11 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // Charges par catégorie (12 mois)
+    // Charges par catégorie (12 mois) — charges PAYÉES uniquement, même
+    // convention que les KPI (basés sur les sorties de trésorerie réelles).
     const chargesByCat = new Map<string, number>();
     for (const c of charges) {
+      if (c.status !== "PAID") continue;
       if (c.date < new Date(now.getTime() - 365 * DAY)) continue;
       chargesByCat.set(c.category, (chargesByCat.get(c.category) ?? 0) + c.amount * (c.rate || 1));
     }
@@ -217,7 +219,8 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // Vacance
+    // Vacance — vacantSince = fin du DERNIER bail (sinon création du bien) :
+    // la date de création surestimerait la durée de vacance.
     const vacancy: DashboardData["vacancy"] = [];
     for (const p of properties) {
       const m = bundle.metrics.get(p.id)!;
@@ -225,7 +228,7 @@ export async function GET(req: NextRequest) {
         vacancy.push({
           id: p.id, name: p.name,
           targetRent: p.targetRent ?? null,
-          vacantSince: p.createdAt.toISOString(),
+          vacantSince: (m._lastLeaseEnd ?? p.createdAt).toISOString(),
         });
       }
     }

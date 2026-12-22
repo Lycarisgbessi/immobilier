@@ -3,6 +3,7 @@ import { db } from "@/lib/db";
 import { getAgencyId, getAgency } from "@/lib/agency";
 import { getSessionUser, isAdmin, isStaff } from "@/lib/auth";
 import { writeAudit } from "@/lib/audit";
+import { parseFlexibleDate } from "@/lib/validate";
 
 /** Lecture du journal d'audit — réservée au personnel. Purge automatique par rétention. */
 export async function GET(req: NextRequest) {
@@ -71,8 +72,9 @@ export async function POST(req: NextRequest) {
     }
     const agency = await getAgency();
     const body = await req.json().catch(() => ({}));
-    const before = body.before ? new Date(body.before) : null;
-    if (before && !Number.isFinite(before.getTime())) {
+    // parseFlexibleDate : borne de purge interprétée en heure locale
+    const before = parseFlexibleDate(body.before);
+    if (body.before && !before) {
       return NextResponse.json({ error: "Date invalide" }, { status: 400 });
     }
     const deleted = await db.auditLog.deleteMany({

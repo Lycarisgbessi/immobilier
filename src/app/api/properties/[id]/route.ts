@@ -3,8 +3,16 @@ import { db } from "@/lib/db";
 import { getAgencyId, getScope } from "@/lib/agency";
 import { getSessionUser, isAdmin, isStaff } from "@/lib/auth";
 import { writeAudit } from "@/lib/audit";
+import { BusinessError } from "@/lib/errors";
+import {
+  optionalEnum, bounded, isSafePhotoRef,
+} from "@/lib/validate";
+import { transaction, deleteTxWithBalance } from "@/lib/treasury";
 import { runTemporalSync } from "@/lib/schedule";
 import { computeAllMetrics, toPublicMetrics } from "@/lib/calc";
+import {
+  PROPERTY_TYPES, PROPERTY_STATUS, PROPERTY_PURPOSE, ACQUISITION_MODES,
+} from "@/lib/constants";
 import type { InvoiceTax, InvoiceLine } from "@/lib/types";
 
 type Params = { params: Promise<{ id: string }> };
@@ -182,28 +190,57 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     const agencyId = await getAgencyId();
     const body = await req.json();
     const data: Record<string, unknown> = {};
-    // Champs texte non nullables en base : jamais null, seulement une valeur non vide
-    const stringFields = [
-      "name", "type", "purpose", "status",
+    // Nom : non-nullable en base → seule une valeur non vide est acceptée
+    const name = bounded(body.name, 200);
+    if (name) data.name = name;
+    const type = optionalEnum(PROPERTY_TYPES, body.type, "Type de bien");
+    if (type) data.type = type;
+    const purpose = optionalEnum(PROPERTY_PURPOSE, body.purpose, "Destination");
+    if (purpose) data.purpose = purpose;
+    const status = optionalEnum(PROPERTY_STATUS, body.status, "Statut");
+    if (status) data.status = status;
+    const acquisitionMode = optionalEnum(ACQUISITION_MODES, body.acquisitionMode, "Mode d'acquisition");
+    if (acquisitionMode) data.acquisitionMode = acquisitionMode;
+
+    const boundedFields: [string, unknown, number][] = [
+      ["reference", body.reference, 100],
+      ["customType", body.customType, 100],
+      ["address", body.address, 300],
+      ["city", body.city, 100],
+      ["description", body.description, 4000],
     ];
-    for (const f of stringFields) {
-      if (body[f] !== undefined && body[f] !== null && String(body[f]).trim() !== "") data[f] = body[f];
+    for (const [f, v, max] of boundedFields) {
+      if (v !== undefined) data[f] = bounded(v, max);
     }
-    const nullableFields = [
-      "reference", "customType", "address", "city", "description", "photoUrl",
-      "acquisitionMode", "ownerId",
-    ];
-    for (const f of nullableFields) {
-      if (body[f] !== undefined) data[f] = body[f] || null;
+    if (body.photoUrl !== undefined) {
+      if (body.photoUrl === null || body.photoUrl === "") {
+        data.photoUrl = null;
+      } else if (!isSafePhotoRef(body.photoUrl)) {
+        throw new BusinessError("Photo invalide (chemin local ou image png/jpeg/webp/gif attendu)");
+      } else {
+        data.photoUrl = body.photoUrl;
+      }
     }
-    for (const f of ["areaSqm", "rooms", "gpsLat", "gpsLng", "targetRent", "currentValue"]) {
+    if (body.ownerId !== undefined) {
+      if (body.ownerId === null || body.ownerId === "") {
+        data.ownerId = null;
+      } else {
+        const owner = await db.owner.findFirst({
+          where: { id: String(body.ownerId), agencyId },
+          select: { id: true },
+        });
+        if (!owner) throw new BusinessError("Propriétaire introuvable dans cette agence", 400);
+        data.ownerId = owner.id;
+      }
+    }
+    for (const f of ["areaSqm", "rooms", "level", "gpsLat", "gpsLng", "targetRent", "currentValue"]) {
       if (body[f] !== undefined) {
         if (body[f] === null || body[f] === "") {
           data[f] = null;
         } else {
           const n = Number(body[f]);
           if (!Number.isFinite(n)) {
-            return NextResponse.json({ error: `Valeur numérique invalide : ${f}` }, { status: 400 });
+            throw new BusinessError(`Valeur numérique invalide : ${f}`);
           }
           data[f] = n;
         }
@@ -213,7 +250,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
       return NextResponse.json({ ok: true });
     }
     const updated = await db.property.updateMany({ where: { id, agencyId }, data: data as never });
-    if (updated.count === 0) return NextResponse.json({ error: "Bien introuvable" }, { status: 404 });
+    if (updated.count === 0) throw new BusinessError("Bien introuvable", 404);
     await writeAudit(db, {
       action: "UPDATE",
       entity: "Property",
@@ -223,6 +260,9 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     });
     return NextResponse.json({ ok: true });
   } catch (e) {
+    if (e instanceof BusinessError) {
+      return NextResponse.json({ error: e.message }, { status: e.status });
+    }
     console.error(e);
     return NextResponse.json({ error: "Erreur de mise à jour" }, { status: 500 });
   }
@@ -246,7 +286,7 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
     }
     const leases = await db.lease.findMany({ where: { propertyId: id }, select: { id: true } });
     const leaseIds = leases.map((l) => l.id);
-    await db.$transaction(async (tx) => {
+    await transaction(db, async (tx) => {
       // Ordre respectant les clés étrangères : factures (→ paymentId) avant paiements,
       // paiements (→ dueId, invoiceId) avant échéances et baux.
       await tx.invoice.deleteMany({ where: { propertyId: id } });
@@ -255,18 +295,9 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
         await tx.due.deleteMany({ where: { leaseId: { in: leaseIds } } });
         await tx.lease.deleteMany({ where: { id: { in: leaseIds } } });
       }
-      // Les mouvements supprimés avec le bien sont déduits du solde de leur compte
-      // (invariant : solde d'un compte = somme de ses mouvements).
-      const removedTxs = await tx.tx.findMany({ where: { propertyId: id, accountId: { not: null } } });
-      const deltas = new Map<string, number>();
-      for (const t of removedTxs) {
-        if (!t.accountId) continue;
-        deltas.set(t.accountId, (deltas.get(t.accountId) ?? 0) + (t.type === "IN" ? -t.amount : t.amount));
-      }
-      for (const [accountId, delta] of deltas) {
-        await tx.account.update({ where: { id: accountId }, data: { balance: { increment: delta } } });
-      }
-      await tx.tx.deleteMany({ where: { propertyId: id } });
+      // Les mouvements supprimés avec le bien restituent le solde de leur compte
+      // (invariant : solde d'un compte = somme de ses mouvements) — helper unique.
+      await deleteTxWithBalance(tx, { agencyId, propertyId: id });
       await tx.saleInstallment.deleteMany({ where: { sale: { propertyId: id } } });
       await tx.sale.deleteMany({ where: { propertyId: id } });
       await tx.incident.deleteMany({ where: { propertyId: id } });

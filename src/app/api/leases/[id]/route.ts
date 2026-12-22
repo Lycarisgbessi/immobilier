@@ -1,8 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { getAgencyId, assertUnlocked, PeriodLockedError } from "@/lib/agency";
+import { getAgencyId, getScope, assertUnlocked, PeriodLockedError } from "@/lib/agency";
 import { getSessionUser, isStaff } from "@/lib/auth";
 import { writeAudit } from "@/lib/audit";
+import { BusinessError } from "@/lib/errors";
+import { transaction, createTxWithBalance } from "@/lib/treasury";
+import { refreshParentRentalStatus } from "@/lib/property-status";
+import { LEASE_STATUS } from "@/lib/constants";
+import { bounded } from "@/lib/validate";
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -15,22 +20,31 @@ async function requireStaff(): Promise<NextResponse | null> {
   return null;
 }
 
-function lockedResponse(e: unknown): NextResponse | null {
+function errorResponse(e: unknown): NextResponse {
   if (e instanceof PeriodLockedError) {
     return NextResponse.json(
       { error: e.message, code: "PERIOD_LOCKED", lockedUntil: e.lockedUntil.toISOString() },
       { status: 409 }
     );
   }
-  return null;
+  if (e instanceof BusinessError) {
+    return NextResponse.json({ error: e.message }, { status: e.status });
+  }
+  console.error(e);
+  return NextResponse.json({ error: "Erreur de traitement" }, { status: 500 });
+}
+
+/** Filtre de périmètre propriétaire sur le bien du bail (biens possédés + unités). */
+function ownerScope(ownerId: string | null) {
+  return ownerId ? { property: { OR: [{ ownerId }, { parent: { ownerId } }] } } : {};
 }
 
 export async function GET(_req: NextRequest, { params }: Params) {
   try {
     const { id } = await params;
-    const agencyId = await getAgencyId();
+    const { agencyId, ownerId } = await getScope();
     const l = await db.lease.findFirst({
-      where: { id, agencyId },
+      where: { id, agencyId, ...ownerScope(ownerId) },
       include: { tenant: true, property: { select: { name: true, parentId: true } } },
     });
     if (!l) return NextResponse.json({ error: "Bail introuvable" }, { status: 404 });
@@ -77,23 +91,19 @@ export async function PATCH(req: NextRequest, { params }: Params) {
         where: { id, agencyId },
         include: { tenant: { select: { name: true } } },
       });
-      if (!lease) return NextResponse.json({ error: "Bail introuvable" }, { status: 404 });
+      if (!lease) throw new BusinessError("Bail introuvable", 404);
       if (lease.deposit <= 0) {
-        return NextResponse.json({ error: "Ce bail n'a pas de caution enregistrée" }, { status: 400 });
+        throw new BusinessError("Ce bail n'a pas de caution enregistrée");
       }
       if (lease.depositReturnedAt) {
-        return NextResponse.json(
-          { error: "La caution a déjà été restituée" },
-          { status: 409 }
-        );
+        throw new BusinessError("La caution a déjà été restituée", 409);
       }
 
       const now = new Date();
       try {
         await assertUnlocked(now);
       } catch (e) {
-        const lr = lockedResponse(e);
-        if (lr) return lr;
+        if (e instanceof PeriodLockedError) throw e;
         throw e;
       }
 
@@ -101,29 +111,21 @@ export async function PATCH(req: NextRequest, { params }: Params) {
       const accounts = await db.account.findMany({ where: { agencyId }, orderBy: { name: "asc" } });
       const account = accounts.find((a) => a.type === "CASH") ?? accounts[0] ?? null;
 
-      const { txId, depositReturnedAt } = await db.$transaction(async (tx) => {
-        const txRow = await tx.tx.create({
-          data: {
-            agencyId,
-            propertyId: lease.propertyId,
-            accountId: account?.id ?? null,
-            type: "OUT",
-            category: "AUTRE",
-            label: `Restitution de caution — ${lease.tenant?.name ?? "locataire"}`,
-            amount: lease.deposit,
-            currency: lease.currency || "GNF",
-            date: now,
-            refType: "OTHER",
-            refId: lease.id,
-            notes: `Restitution de la caution du bail ${lease.id}`,
-          },
+      const { txId, depositReturnedAt } = await transaction(db, async (tx) => {
+        const txRow = await createTxWithBalance(tx, {
+          agencyId,
+          propertyId: lease.propertyId,
+          accountId: account?.id ?? null,
+          type: "OUT",
+          category: "AUTRE",
+          label: `Restitution de caution — ${lease.tenant?.name ?? "locataire"}`,
+          amount: lease.deposit,
+          currency: lease.currency || "GNF",
+          date: now,
+          refType: "OTHER",
+          refId: lease.id,
+          notes: `Restitution de la caution du bail ${lease.id}`,
         });
-        if (account) {
-          await tx.account.update({
-            where: { id: account.id },
-            data: { balance: { decrement: lease.deposit } },
-          });
-        }
         const updated = await tx.lease.update({
           where: { id: lease.id },
           data: { depositReturnedAt: now },
@@ -143,36 +145,51 @@ export async function PATCH(req: NextRequest, { params }: Params) {
 
     // — Mise à jour classique (statut, clauses, notes) —
     const data: Record<string, unknown> = {};
-    if (body.status) data.status = body.status;
-    if (body.clauses !== undefined) data.clauses = body.clauses;
-    if (body.notes !== undefined) data.notes = body.notes;
-    if (Object.keys(data).length === 0) return NextResponse.json({ ok: true });
-    const updated = await db.lease.updateMany({ where: { id, agencyId }, data: data as never });
-    if (updated.count === 0) {
-      return NextResponse.json({ error: "Bail introuvable" }, { status: 404 });
-    }
     if (body.status) {
-      if (body.status === "TERMINATED" || body.status === "ENDED") {
-        const lease = await db.lease.findFirst({ where: { id, agencyId } });
-        if (lease) {
-          // libère l'unité ; les échéances futures non payées sont annulées (supprimées)
+      const status = String(body.status);
+      if (!(LEASE_STATUS as Record<string, string>)[status]) {
+        throw new BusinessError("Valeur invalide pour « Statut »");
+      }
+      data.status = status;
+    }
+    if (body.clauses !== undefined) data.clauses = bounded(body.clauses, 5000);
+    if (body.notes !== undefined) data.notes = bounded(body.notes, 1000);
+    if (Object.keys(data).length === 0) return NextResponse.json({ ok: true });
+
+    const lease = await db.lease.findFirst({
+      where: { id, agencyId },
+      select: { id: true, propertyId: true, status: true },
+    });
+    if (!lease) throw new BusinessError("Bail introuvable", 404);
+
+    await db.lease.updateMany({ where: { id, agencyId }, data: data as never });
+
+    if (data.status) {
+      if (data.status === "TERMINATED" || data.status === "ENDED") {
+        // Le bien n'est libéré que si AUCUN autre bail actif ne le couvre
+        const otherActive = await db.lease.count({
+          where: { propertyId: lease.propertyId, agencyId, status: "ACTIVE", id: { not: id } },
+        });
+        if (otherActive === 0) {
           await db.property.updateMany({
             where: { id: lease.propertyId, agencyId },
             data: { status: "AVAILABLE" },
           });
-          await db.due.deleteMany({ where: { leaseId: id, status: "UPCOMING", agencyId } });
         }
+        // Les échéances futures non payées sont annulées (supprimées)
+        await db.due.deleteMany({ where: { leaseId: id, status: "UPCOMING", agencyId } });
       }
+      // Statut du parent (immeuble) recalculé après changement d'occupation
+      await refreshParentRentalStatus(db, agencyId, lease.propertyId);
       await writeAudit(db, {
         action: "STATUS",
         entity: "Lease",
         entityId: id,
-        label: `Bail → ${body.status}`,
+        label: `Bail → ${String(data.status)}`,
       });
     }
     return NextResponse.json({ ok: true });
   } catch (e) {
-    console.error(e);
-    return NextResponse.json({ error: "Erreur de mise à jour" }, { status: 500 });
+    return errorResponse(e);
   }
 }

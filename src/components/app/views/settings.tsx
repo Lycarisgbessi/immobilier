@@ -23,6 +23,7 @@ import {
 import {
   Building2, Landmark, Plus, Trash2, Users, Wallet, Percent, Coins,
   Download, Pencil, KeyRound, Lock, ScrollText, ShieldCheck, Copy, Hash, History, Info,
+  MonitorSmartphone, RefreshCw, Rocket, CheckCircle2,
 } from "lucide-react";
 import {
   AlertDialog, AlertDialogContent, AlertDialogHeader, AlertDialogTitle,
@@ -115,6 +116,9 @@ export function SettingsView() {
           {isStaff && (
             <TabsTrigger value="audit" className="gap-1.5 px-3 text-[12.5px]"><ScrollText className="size-3.5" /> Journal d'audit</TabsTrigger>
           )}
+          {isStaff && (
+            <TabsTrigger value="app" className="gap-1.5 px-3 text-[12.5px]"><MonitorSmartphone className="size-3.5" /> Application</TabsTrigger>
+          )}
           <TabsTrigger value="taxes" className="gap-1.5 px-3 text-[12.5px]"><Percent className="size-3.5" /> Taxes</TabsTrigger>
           <TabsTrigger value="fx" className="gap-1.5 px-3 text-[12.5px]"><Coins className="size-3.5" /> Devises</TabsTrigger>
           <TabsTrigger value="accounts" className="gap-1.5 px-3 text-[12.5px]"><Wallet className="size-3.5" /> Comptes</TabsTrigger>
@@ -141,14 +145,19 @@ export function SettingsView() {
           </TabsContent>
         )}
         <TabsContent value="taxes" className="mt-4">
-          <TaxesTab taxes={data?.taxes ?? []} loading={isLoading} />
+          <TaxesTab taxes={data?.taxes ?? []} loading={isLoading} isAdmin={isAdmin} />
         </TabsContent>
         <TabsContent value="fx" className="mt-4">
-          <FxTab fxRates={data?.fxRates ?? []} loading={isLoading} />
+          <FxTab fxRates={data?.fxRates ?? []} loading={isLoading} isAdmin={isAdmin} />
         </TabsContent>
         <TabsContent value="accounts" className="mt-4">
-          <AccountsTab accounts={data?.accounts ?? []} loading={isLoading} />
+          <AccountsTab accounts={data?.accounts ?? []} loading={isLoading} isAdmin={isAdmin} />
         </TabsContent>
+        {isStaff && (
+          <TabsContent value="app" className="mt-4">
+            <AppTab isAdmin={isAdmin} />
+          </TabsContent>
+        )}
       </Tabs>
     </div>
   );
@@ -273,8 +282,13 @@ function AgencyTab({ agency, isAdmin }: { agency?: Agency; isAdmin: boolean }) {
           <textarea value={form.legalMentions} onChange={set("legalMentions")} rows={3} className={`${inputCls} h-auto py-2`} />
         </Field>
 
-        <div className="mt-5 flex justify-end">
-          <Button onClick={submit} disabled={busy}>
+        <div className="mt-5 flex items-center justify-end gap-3">
+          {!isAdmin && (
+            <span className="text-[12px] text-muted-foreground">
+              Modification réservée aux administrateurs.
+            </span>
+          )}
+          <Button onClick={submit} disabled={busy || !isAdmin}>
             {busy ? "Enregistrement…" : "Enregistrer"}
           </Button>
         </div>
@@ -468,7 +482,8 @@ function PasswordResetRequests() {
         <Info className="mt-0.5 size-3.5 shrink-0 text-primary" aria-hidden="true" />
         <span>
           Sans service e-mail, transmettez ce code au demandeur par téléphone ou WhatsApp.
-          Valable 30 minutes.
+          Valable 30 minutes. Tout administrateur peut réinitialiser le mot de passe de
+          n'importe quel compte — réservez le rôle ADMIN aux personnes de confiance.
         </span>
       </p>
 
@@ -1390,7 +1405,7 @@ function AuditTab() {
 }
 
 /* ————— Onglet Taxes ————— */
-function TaxesTab({ taxes, loading }: { taxes: TaxItem[]; loading?: boolean }) {
+function TaxesTab({ taxes, loading, isAdmin }: { taxes: TaxItem[]; loading?: boolean; isAdmin: boolean }) {
   const invalidate = useInvalidateSettings();
   const [createOpen, setCreateOpen] = React.useState(false);
   const [deleting, setDeleting] = React.useState<string | null>(null);
@@ -1415,9 +1430,11 @@ function TaxesTab({ taxes, loading }: { taxes: TaxItem[]; loading?: boolean }) {
       subtitle="Appliquées automatiquement au calcul des documents"
       bodyClassName="p-0"
       actions={
-        <Button size="sm" variant="outline" onClick={() => setCreateOpen(true)}>
-          <Plus className="size-4" /> Nouvelle taxe
-        </Button>
+        isAdmin ? (
+          <Button size="sm" variant="outline" onClick={() => setCreateOpen(true)}>
+            <Plus className="size-4" /> Nouvelle taxe
+          </Button>
+        ) : undefined
       }
     >
       {loading ? (
@@ -1428,9 +1445,11 @@ function TaxesTab({ taxes, loading }: { taxes: TaxItem[]; loading?: boolean }) {
           title="Aucune taxe"
           hint="Créez une taxe (ex. TVA 18 %) pour l'appliquer aux quittances et factures."
           action={
-            <Button variant="outline" onClick={() => setCreateOpen(true)}>
-              <Plus className="size-4" /> Nouvelle taxe
-            </Button>
+            isAdmin ? (
+              <Button variant="outline" onClick={() => setCreateOpen(true)}>
+                <Plus className="size-4" /> Nouvelle taxe
+              </Button>
+            ) : undefined
           }
         />
       ) : (
@@ -1457,15 +1476,17 @@ function TaxesTab({ taxes, loading }: { taxes: TaxItem[]; loading?: boolean }) {
                     <Switch checked={t.active} disabled aria-label={`Taxe ${t.active ? "active" : "inactive"}`} />
                   </td>
                   <td className="px-5 py-3 text-right">
-                    <button
-                      onClick={() => remove(t)}
-                      disabled={deleting === t.id}
-                      className="inline-flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
-                      aria-label={`Supprimer la taxe ${t.name}`}
-                      title="Supprimer"
-                    >
-                      <Trash2 className="size-4" />
-                    </button>
+                    {isAdmin && (
+                      <button
+                        onClick={() => remove(t)}
+                        disabled={deleting === t.id}
+                        className="inline-flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+                        aria-label={`Supprimer la taxe ${t.name}`}
+                        title="Supprimer"
+                      >
+                        <Trash2 className="size-4" />
+                      </button>
+                    )}
                   </td>
                 </tr>
               ))}
@@ -1557,7 +1578,7 @@ function CreateTaxDialog({
 }
 
 /* ————— Onglet Devises ————— */
-function FxTab({ fxRates, loading }: { fxRates: FxItem[]; loading?: boolean }) {
+function FxTab({ fxRates, loading, isAdmin }: { fxRates: FxItem[]; loading?: boolean; isAdmin: boolean }) {
   const invalidate = useInvalidateSettings();
   const [dialogOpen, setDialogOpen] = React.useState(false);
   const [editingCode, setEditingCode] = React.useState<string | null>(null);
@@ -1615,9 +1636,11 @@ function FxTab({ fxRates, loading }: { fxRates: FxItem[]; loading?: boolean }) {
       subtitle="Taux indicatifs convertis vers le franc guinéen"
       bodyClassName="p-0"
       actions={
-        <Button size="sm" variant="outline" onClick={() => openDialog()}>
-          <Plus className="size-4" /> Ajouter une devise
-        </Button>
+        isAdmin ? (
+          <Button size="sm" variant="outline" onClick={() => openDialog()}>
+            <Plus className="size-4" /> Ajouter une devise
+          </Button>
+        ) : undefined
       }
     >
       {loading ? (
@@ -1628,9 +1651,11 @@ function FxTab({ fxRates, loading }: { fxRates: FxItem[]; loading?: boolean }) {
           title="Aucune devise"
           hint="Ajoutez un taux (ex. USD 8 600) pour aider à la conversion des loyers."
           action={
-            <Button variant="outline" onClick={() => openDialog()}>
-              <Plus className="size-4" /> Ajouter une devise
-            </Button>
+            isAdmin ? (
+              <Button variant="outline" onClick={() => openDialog()}>
+                <Plus className="size-4" /> Ajouter une devise
+              </Button>
+            ) : undefined
           }
         />
       ) : (
@@ -1654,18 +1679,22 @@ function FxTab({ fxRates, loading }: { fxRates: FxItem[]; loading?: boolean }) {
                   </td>
                   <td className="px-5 py-3">
                     <div className="flex items-center justify-end gap-1">
-                      <Button size="sm" variant="ghost" className="h-8 px-2.5 text-[12.5px]" onClick={() => openDialog(fx)}>
-                        Modifier
-                      </Button>
-                      <button
-                        onClick={() => remove(fx)}
-                        disabled={deleting === fx.id}
-                        className="inline-flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
-                        aria-label={`Supprimer la devise ${fx.code}`}
-                        title="Supprimer"
-                      >
-                        <Trash2 className="size-4" />
-                      </button>
+                      {isAdmin && (
+                        <Button size="sm" variant="ghost" className="h-8 px-2.5 text-[12.5px]" onClick={() => openDialog(fx)}>
+                          Modifier
+                        </Button>
+                      )}
+                      {isAdmin && (
+                        <button
+                          onClick={() => remove(fx)}
+                          disabled={deleting === fx.id}
+                          className="inline-flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+                          aria-label={`Supprimer la devise ${fx.code}`}
+                          title="Supprimer"
+                        >
+                          <Trash2 className="size-4" />
+                        </button>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -1713,7 +1742,7 @@ function FxTab({ fxRates, loading }: { fxRates: FxItem[]; loading?: boolean }) {
 }
 
 /* ————— Onglet Comptes ————— */
-function AccountsTab({ accounts, loading }: { accounts: AccountItem[]; loading?: boolean }) {
+function AccountsTab({ accounts, loading, isAdmin }: { accounts: AccountItem[]; loading?: boolean; isAdmin: boolean }) {
   const invalidate = useInvalidateSettings();
   const [createOpen, setCreateOpen] = React.useState(false);
   const [deleting, setDeleting] = React.useState<string | null>(null);
@@ -1749,9 +1778,11 @@ function AccountsTab({ accounts, loading }: { accounts: AccountItem[]; loading?:
                 title="Aucun compte"
                 hint="Créez une caisse ou un compte bancaire pour suivre la trésorerie."
                 action={
-                  <Button variant="outline" onClick={() => setCreateOpen(true)}>
-                    <Plus className="size-4" /> Nouveau compte
-                  </Button>
+                  isAdmin ? (
+                    <Button variant="outline" onClick={() => setCreateOpen(true)}>
+                      <Plus className="size-4" /> Nouveau compte
+                    </Button>
+                  ) : undefined
                 }
               />
             </SectionCard>
@@ -1771,15 +1802,17 @@ function AccountsTab({ accounts, loading }: { accounts: AccountItem[]; loading?:
                       <p className="text-[12px] text-muted-foreground">{label(ACCOUNT_TYPES, a.type)}</p>
                     </div>
                   </div>
-                  <button
-                    onClick={() => remove(a)}
-                    disabled={deleting === a.id}
-                    className="inline-flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
-                    aria-label={`Supprimer le compte ${a.name}`}
-                    title="Supprimer"
-                  >
-                    <Trash2 className="size-4" />
-                  </button>
+                  {isAdmin && (
+                    <button
+                      onClick={() => remove(a)}
+                      disabled={deleting === a.id}
+                      className="inline-flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+                      aria-label={`Supprimer le compte ${a.name}`}
+                      title="Supprimer"
+                    >
+                      <Trash2 className="size-4" />
+                    </button>
+                  )}
                 </div>
                 <div className="mt-4 border-t pt-3">
                   <p className="text-[10.5px] font-semibold uppercase tracking-[0.1em] text-muted-foreground">Solde</p>
@@ -1800,9 +1833,11 @@ function AccountsTab({ accounts, loading }: { accounts: AccountItem[]; loading?:
         <div className="flex items-center gap-3">
           <span className="text-[13px] text-muted-foreground">Solde total :</span>
           <Money value={total} className="text-[14px] font-medium" />
-          <Button size="sm" variant="outline" onClick={() => setCreateOpen(true)}>
-            <Plus className="size-4" /> Nouveau compte
-          </Button>
+          {isAdmin && (
+            <Button size="sm" variant="outline" onClick={() => setCreateOpen(true)}>
+              <Plus className="size-4" /> Nouveau compte
+            </Button>
+          )}
         </div>
       </div>
 
@@ -1879,5 +1914,269 @@ function CreateAccountDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+// ————— Onglet Application : version installée + canal de mises à jour —————
+type AppInfoData = {
+  version: string;
+  edition: string;
+  agencyName: string | null;
+  lastCheck: {
+    checkedAt: string;
+    latest?: string;
+    updateAvailable: boolean;
+    notes?: string;
+    error?: string;
+  } | null;
+  pending: { version: string; downloadedAt: string; restartRequested: boolean } | null;
+};
+
+function AppTab({ isAdmin }: { isAdmin: boolean }) {
+  const qc = useQueryClient();
+  const { data, isLoading } = useQuery({
+    queryKey: ["app-info"],
+    queryFn: () => apiGet<AppInfoData>("/api/app/info"),
+    refetchInterval: 30_000,
+  });
+
+  const [checking, setChecking] = React.useState(false);
+  const [downloading, setDownloading] = React.useState(false);
+  const [restarting, setRestarting] = React.useState(false);
+
+  const check = async () => {
+    setChecking(true);
+    try {
+      const r = await apiPost<{ updateAvailable: boolean; latest?: string; notes?: string; error?: string }>(
+        "/api/app/check"
+      );
+      if (r.error) toast.info(r.error);
+      else if (r.updateAvailable) toast.success(`Nouvelle version ${r.latest} disponible`);
+      else toast.success("Application à jour");
+      await qc.invalidateQueries({ queryKey: ["app-info"] });
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Vérification impossible");
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const download = async () => {
+    setDownloading(true);
+    try {
+      const r = await apiPost<{ ok: boolean; version?: string; error?: string }>("/api/app/update/download");
+      if (r.ok) {
+        toast.success(`Version ${r.version} téléchargée — redémarrez pour appliquer`);
+        await qc.invalidateQueries({ queryKey: ["app-info"] });
+      } else {
+        toast.error(r.error ?? "Téléchargement impossible");
+      }
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Téléchargement impossible");
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  const restart = async () => {
+    if (!confirm("Redémarrer maintenant pour appliquer la mise à jour ?")) return;
+    setRestarting(true);
+    try {
+      await apiPost<{ ok: boolean }>("/api/app/update/restart");
+      toast.success("Mise à jour en cours — l'application va se relancer automatiquement…");
+      // Le serveur s'arrête puis le lanceur relance : on tente de recharger
+      // après un délai suffisant pour le swap + redémarrage.
+      let attempts = 0;
+      const poll = setInterval(async () => {
+        attempts++;
+        try {
+          const res = await fetch("/api/bootstrap", { cache: "no-store" });
+          if (res.ok && attempts > 3) {
+            clearInterval(poll);
+            window.location.reload();
+          }
+          if (attempts > 60) clearInterval(poll);
+        } catch {
+          /* serveur en cours de relance */
+        }
+      }, 3000);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Redémarrage impossible");
+      setRestarting(false);
+    }
+  };
+
+  const info = data;
+  const pending = info?.pending;
+  const available = info?.lastCheck?.updateAvailable && info.lastCheck.latest;
+
+  return (
+    <div className="space-y-4">
+      <SectionCard
+        title="Application installée"
+        subtitle="Édition Bureau — données stockées localement sur cet ordinateur"
+        bodyClassName="p-5"
+        actions={
+          <Button size="sm" variant="outline" onClick={check} disabled={checking}>
+            <RefreshCw className={"size-3.5" + (checking ? " animate-spin" : "")} /> Vérifier les mises à jour
+          </Button>
+        }
+      >
+        {isLoading ? (
+          <div className="lux-skeleton h-16 rounded-md bg-secondary" />
+        ) : (
+          <div className="flex flex-wrap items-center gap-x-10 gap-y-3">
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">Version</p>
+              <p className="font-display text-[26px] font-medium leading-tight tnum">{info?.version ?? "—"}</p>
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">Édition</p>
+              <p className="text-[14px] font-medium capitalize">{info?.edition ?? "—"}</p>
+            </div>
+            <div className="min-w-[220px]">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">Dernière vérification</p>
+              <p className="text-[13.5px] text-muted-foreground">
+                {info?.lastCheck ? fmtDateTime(info.lastCheck.checkedAt) : "Jamais"}
+              </p>
+            </div>
+            {info?.lastCheck?.error && (
+              <p className="w-full rounded-md border bg-secondary/50 px-3 py-2 text-[12.5px] text-muted-foreground">
+                <Info className="mr-1.5 inline size-3.5 text-primary" />
+                {info.lastCheck.error}
+              </p>
+            )}
+          </div>
+        )}
+      </SectionCard>
+
+      {pending && (
+        <SectionCard
+          title={`Mise à jour ${pending.version} prête`}
+          subtitle={`Téléchargée le ${fmtDateTime(pending.downloadedAt)}`}
+          bodyClassName="p-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="flex items-center gap-2 text-[13.5px]">
+              <CheckCircle2 className="size-4 text-success" />
+              Redémarrez l'application pour installer cette version.
+            </p>
+            {isAdmin && (
+              <Button onClick={restart} disabled={restarting}>
+                <Rocket className="size-4" /> {restarting ? "Redémarrage…" : "Redémarrer et appliquer"}
+              </Button>
+            )}
+          </div>
+        </SectionCard>
+      )}
+
+      {available && !pending && (
+        <SectionCard
+          title={`Nouvelle version ${info?.lastCheck?.latest} disponible`}
+          bodyClassName="p-5"
+        >
+          {info?.lastCheck?.notes && (
+            <p className="whitespace-pre-line rounded-md border bg-secondary/40 px-3.5 py-2.5 text-[13px] leading-relaxed text-muted-foreground">
+              {info.lastCheck.notes}
+            </p>
+          )}
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+            <p className="text-[13px] text-muted-foreground">
+              Téléchargez la mise à jour, puis redémarrez pour l'appliquer. Vos données locales ne sont pas touchées.
+            </p>
+            {isAdmin ? (
+              <Button onClick={download} disabled={downloading}>
+                <Download className={"size-4" + (downloading ? " animate-pulse" : "")} />
+                {downloading ? "Téléchargement…" : "Télécharger et préparer"}
+              </Button>
+            ) : (
+              <span className="text-[12px] text-muted-foreground">Téléchargement réservé aux administrateurs.</span>
+            )}
+          </div>
+        </SectionCard>
+      )}
+
+      {!available && !pending && info?.lastCheck && !info.lastCheck.error && (
+        <p className="rounded-md border bg-secondary/40 px-4 py-3 text-[13px] text-muted-foreground">
+          <CheckCircle2 className="mr-1.5 inline size-3.5 text-success" />
+          L'application est à jour (dernière version connue : {info.lastCheck.latest ?? info.version}).
+        </p>
+      )}
+
+      {isAdmin && <RollbackCard currentVersion={info?.version ?? ""} onPrepared={() => qc.invalidateQueries({ queryKey: ["app-info"] })} />}
+
+      <p className="px-1 text-[12px] leading-relaxed text-muted-foreground">
+        Les mises à jour sont publiées par votre éditeur et ne modifient jamais vos données : la base reste
+        stockée localement (<span className="font-mono text-[11px]">%APPDATA%\Domaine\data</span>) et son schéma
+        est mis à niveau automatiquement au redémarrage.
+      </p>
+    </div>
+  );
+}
+
+// ————— Rollback : retour à une version archivée (admin) —————
+type RollbackEntry = { version: string; sha256: string; file: string; archivedAt?: string };
+
+function RollbackCard({
+  currentVersion,
+  onPrepared,
+}: {
+  currentVersion: string;
+  onPrepared: () => void;
+}) {
+  const [busy, setBusy] = React.useState<string | null>(null);
+  const { data, isLoading } = useQuery({
+    queryKey: ["app-archives"],
+    queryFn: () => apiGet<{ archives: RollbackEntry[] }>("/api/app/update/archives"),
+  });
+  const archives = (data?.archives ?? []).filter((a) => a.version !== currentVersion);
+
+  const rollback = async (version: string) => {
+    if (!confirm(`Revenir à la version ${version} ? L'application redémarrera, vos données ne sont pas touchées.`)) return;
+    setBusy(version);
+    try {
+      await apiPost<{ ok: boolean }>("/api/app/update/rollback", { version });
+      toast.success(`Retour à ${version} préparé — redémarrez pour appliquer.`);
+      onPrepared();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Rollback impossible");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <SectionCard
+      title="Versions archivées (rollback)"
+      subtitle="Retour possible vers toute version précédemment installée par mise à jour"
+      bodyClassName="p-5"
+    >
+      {isLoading ? (
+        <div className="lux-skeleton h-10 rounded-md bg-secondary" />
+      ) : archives.length === 0 ? (
+        <p className="text-[13px] text-muted-foreground">
+          Aucune version archivée pour le moment — les archives se créent à chaque mise à jour appliquée.
+        </p>
+      ) : (
+        <ul className="space-y-2">
+          {archives.map((a) => (
+            <li key={a.version} className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-secondary/30 px-3.5 py-2.5">
+              <span className="text-[13.5px]">
+                <span className="font-mono tnum">v{a.version}</span>
+                {a.archivedAt && (
+                  <span className="ml-2 text-[12px] text-muted-foreground">archivée le {fmtDateTime(a.archivedAt)}</span>
+                )}
+              </span>
+              <Button size="sm" variant="outline" onClick={() => rollback(a.version)} disabled={busy === a.version}>
+                {busy === a.version ? "Préparation…" : "Revenir à cette version"}
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="mt-3 text-[11.5px] text-muted-foreground">
+        Le schéma de la base est conservé lors d'un rollback (migrations strictement additives) — aucune donnée n'est altérée.
+      </p>
+    </SectionCard>
   );
 }

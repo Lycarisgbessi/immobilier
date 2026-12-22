@@ -332,7 +332,7 @@ export function ChargesView() {
             <select
               value={catFilter}
               onChange={(e) => setCatFilter(e.target.value)}
-              className={`"h-8 rounded-md border border-input bg-background px-2.5 text-[12.5px] focus-visible:outline-none focus-visible:border-primary/60 w-48" text-[12.5px]`}
+              className={`h-8 rounded-md border border-input bg-background px-2.5 text-[12.5px] focus-visible:outline-none focus-visible:border-primary/60 w-48 text-[12.5px]`}
               aria-label="Filtrer par catégorie"
             >
               <option value="">Toutes les catégories</option>
@@ -343,7 +343,7 @@ export function ChargesView() {
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
-              className={`"h-8 rounded-md border border-input bg-background px-2.5 text-[12.5px] focus-visible:outline-none focus-visible:border-primary/60 w-32" text-[12.5px]`}
+              className={`h-8 rounded-md border border-input bg-background px-2.5 text-[12.5px] focus-visible:outline-none focus-visible:border-primary/60 w-32 text-[12.5px]`}
               aria-label="Filtrer par statut"
             >
               <option value="">Tous statuts</option>
@@ -353,7 +353,7 @@ export function ChargesView() {
             <select
               value={freqFilter}
               onChange={(e) => setFreqFilter(e.target.value)}
-              className={`"h-8 rounded-md border border-input bg-background px-2.5 text-[12.5px] focus-visible:outline-none focus-visible:border-primary/60 w-36" text-[12.5px]`}
+              className={`h-8 rounded-md border border-input bg-background px-2.5 text-[12.5px] focus-visible:outline-none focus-visible:border-primary/60 w-36 text-[12.5px]`}
               aria-label="Filtrer par nature"
             >
               <option value="">Toutes natures</option>
@@ -364,7 +364,7 @@ export function ChargesView() {
             <select
               value={propFilter}
               onChange={(e) => setPropFilter(e.target.value)}
-              className={`"h-8 rounded-md border border-input bg-background px-2.5 text-[12.5px] focus-visible:outline-none focus-visible:border-primary/60 w-48" text-[12.5px]`}
+              className={`h-8 rounded-md border border-input bg-background px-2.5 text-[12.5px] focus-visible:outline-none focus-visible:border-primary/60 w-48 text-[12.5px]`}
               aria-label="Filtrer par bien"
             >
               <option value="">Tous les biens</option>
@@ -453,6 +453,27 @@ function ChargeCreateDialog({
   });
   const [busy, setBusy] = React.useState(false);
   const set = (k: string, v: string | boolean) => setForm((f) => ({ ...f, [k]: v }));
+
+  // Réinitialisation à chaque ouverture : aucun brouillon résiduel d'une
+  // création annulée (le garde propertyId pré-sélection reste actif)
+  React.useEffect(() => {
+    if (open) {
+      setForm({
+        propertyId: "",
+        category: "MAINTENANCE",
+        label: "",
+        amount: "",
+        budget: "",
+        frequency: "ONE_TIME",
+        date: toInputDate(new Date()),
+        paidBy: "OWNER",
+        rebillable: false,
+        status: "PAID",
+        supplier: "",
+        notes: "",
+      });
+    }
+  }, [open]);
 
   // Pré-sélectionne le premier bien racine une fois la liste chargée
   React.useEffect(() => {

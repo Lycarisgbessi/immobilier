@@ -3,7 +3,18 @@ import { db } from "@/lib/db";
 import { getAgencyId, getScope, assertUnlocked, PeriodLockedError } from "@/lib/agency";
 import { getSessionUser, isStaff } from "@/lib/auth";
 import { writeAudit } from "@/lib/audit";
+import { BusinessError } from "@/lib/errors";
+import {
+  optionalEnum, bounded, boundedRequired, requirePositiveAmount, parseFlexibleDate,
+} from "@/lib/validate";
+import { transaction, createTxWithBalance } from "@/lib/treasury";
 import { runTemporalSync } from "@/lib/schedule";
+import {
+  CHARGE_CATEGORIES, CHARGE_FREQUENCIES,
+} from "@/lib/constants";
+
+const CHARGE_STATUS = ["TO_PAY", "PAID"] as const;
+const PAID_BY = ["OWNER", "TENANT"] as const;
 
 async function requireStaff(): Promise<NextResponse | null> {
   const user = await getSessionUser();
@@ -98,14 +109,22 @@ export async function POST(req: NextRequest) {
 
     const agencyId = await getAgencyId();
     const body = await req.json();
-    if (!body.propertyId || !body.label || !body.amount) {
-      return NextResponse.json({ error: "Bien, libellé et montant requis" }, { status: 400 });
-    }
+    if (!body.propertyId) throw new BusinessError("Bien requis");
+    const label = boundedRequired(body.label, "Libellé", 200);
+    const amount = requirePositiveAmount(body.amount, "Montant");
+    const category = optionalEnum(CHARGE_CATEGORIES, body.category, "Catégorie") ?? "OTHER";
+    const frequency = body.frequency ? requireEnumStrict(body.frequency) : "ONE_TIME";
+    const status = body.status ? requireStatus(body.status) : "PAID";
+    const paidBy = body.paidBy ? requirePaidBy(body.paidBy) : "OWNER";
+    const supplier = bounded(body.supplier, 160);
+    const notes = bounded(body.notes, 1000);
+    const budget = body.budget != null && body.budget !== "" ? requirePositiveAmount(body.budget, "Budget") : null;
+
     const property = await db.property.findFirst({
       where: { id: body.propertyId, agencyId },
       select: { id: true },
     });
-    if (!property) return NextResponse.json({ error: "Bien introuvable" }, { status: 404 });
+    if (!property) throw new BusinessError("Bien introuvable", 404);
 
     const currency = body.currency || "GNF";
     let rate = 1;
@@ -113,13 +132,7 @@ export async function POST(req: NextRequest) {
       const fx = await db.fxRate.findFirst({ where: { agencyId, code: currency } });
       rate = fx?.rate ?? 1;
     }
-    const amount = Number(body.amount);
-    if (!Number.isFinite(amount) || amount <= 0) {
-      return NextResponse.json({ error: "Montant invalide" }, { status: 400 });
-    }
-    const frequency = body.frequency || "ONE_TIME";
-    const startDate = body.date ? new Date(body.date) : new Date();
-    const status = body.status || "PAID";
+    const startDate = parseFlexibleDate(body.date) ?? new Date();
 
     // Verrouillage de période : écriture rétroactive interdite
     try {
@@ -137,39 +150,47 @@ export async function POST(req: NextRequest) {
       const horizon = new Date();
       horizon.setMonth(horizon.getMonth() + 3);
       const cursor = new Date(startDate);
-      let guard = 0;
-      while (guard < 240) {
+      let guardCount = 0;
+      while (guardCount < 240) {
         cursor.setMonth(cursor.getMonth() + step);
         if (cursor > horizon) break;
         occurrences.push(new Date(cursor));
-        guard++;
+        guardCount++;
       }
     }
 
-    const result = await db.$transaction(async (tx) => {
+    const result = await transaction(db, async (tx) => {
       let firstId = "";
       const now = new Date();
       for (let i = 0; i < occurrences.length; i++) {
+        const occurrence = occurrences[i];
+        // Exactitude : une occurrence future ne peut pas être « payée » —
+        // elle serait comptée comme dépense réelle sans aucune sortie de caisse.
+        const occurrenceStatus =
+          status === "PAID" && occurrence > now ? "TO_PAY" : status;
         const charge = await tx.charge.create({
           data: {
-            agencyId, propertyId: body.propertyId, category: body.category || "OTHER",
-            label: String(body.label), amount, currency, rate, frequency,
-            date: occurrences[i], paidBy: body.paidBy || "OWNER", rebillable: !!body.rebillable,
-            status, supplier: body.supplier || null, budget: body.budget ? Number(body.budget) : null,
-            notes: body.notes || null,
+            agencyId, propertyId: body.propertyId, category, label, amount, currency, rate, frequency,
+            date: occurrence, paidBy, rebillable: !!body.rebillable,
+            status: occurrenceStatus, supplier, budget, notes,
           },
         });
         if (i === 0) firstId = charge.id;
         // Mouvement financier uniquement pour les occurrences passées et payées,
-        // rattaché à SA propre occurrence (traçabilité par charge).
-        if (status === "PAID" && occurrences[i] <= now) {
-          await tx.tx.create({
-            data: {
-              agencyId, propertyId: body.propertyId, accountId: body.accountId || null,
-              type: "OUT", category: body.category || "OTHER", label: String(body.label),
-              amount: amount * rate, currency: "GNF", date: occurrences[i],
-              refType: "CHARGE", refId: charge.id,
-            },
+        // via le helper de trésorerie (compte validé + solde ajusté).
+        if (occurrenceStatus === "PAID" && occurrence <= now) {
+          await createTxWithBalance(tx, {
+            agencyId,
+            propertyId: body.propertyId,
+            accountId: body.accountId ? String(body.accountId) : null,
+            type: "OUT",
+            category,
+            label,
+            amount: amount * rate,
+            currency: "GNF",
+            date: occurrence,
+            refType: "CHARGE",
+            refId: charge.id,
           });
         }
       }
@@ -180,7 +201,7 @@ export async function POST(req: NextRequest) {
       action: "CREATE",
       entity: "Charge",
       entityId: result,
-      label: String(body.label),
+      label,
       details: { amount, frequency, occurrences: occurrences.length, status },
     });
 
@@ -188,7 +209,34 @@ export async function POST(req: NextRequest) {
   } catch (e) {
     const lr = lockedResponse(e);
     if (lr) return lr;
+    if (e instanceof BusinessError) {
+      return NextResponse.json({ error: e.message }, { status: e.status });
+    }
     console.error(e);
     return NextResponse.json({ error: "Erreur de création" }, { status: 500 });
   }
+}
+
+function requireEnumStrict(v: unknown): string {
+  const s = String(v);
+  if (!(CHARGE_FREQUENCIES as Record<string, string>)[s]) {
+    throw new BusinessError("Valeur invalide pour « Fréquence »");
+  }
+  return s;
+}
+
+function requireStatus(v: unknown): string {
+  const s = String(v);
+  if (!(CHARGE_STATUS as readonly string[]).includes(s)) {
+    throw new BusinessError("Valeur invalide pour « Statut »");
+  }
+  return s;
+}
+
+function requirePaidBy(v: unknown): string {
+  const s = String(v);
+  if (!(PAID_BY as readonly string[]).includes(s)) {
+    throw new BusinessError("Valeur invalide pour « À la charge de »");
+  }
+  return s;
 }

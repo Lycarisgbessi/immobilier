@@ -3,6 +3,10 @@ import { db } from "@/lib/db";
 import { getAgency } from "@/lib/agency";
 import { getSessionUser, isAdmin, isStaff } from "@/lib/auth";
 import { writeAudit } from "@/lib/audit";
+import { BusinessError } from "@/lib/errors";
+import { optionalEnum, bounded, parseFlexibleDate } from "@/lib/validate";
+import { transaction, createOpeningTx, OPENING_REF_TYPE } from "@/lib/treasury";
+import { ACCOUNT_TYPES } from "@/lib/constants";
 
 async function requireStaff(): Promise<NextResponse | null> {
   const user = await getSessionUser();
@@ -27,16 +31,22 @@ export async function GET() {
     const guard = await requireStaff();
     if (guard) return guard;
 
+    const sessionUser = await getSessionUser();
     const agency = await getAgency();
+    const admin = sessionUser ? isAdmin(sessionUser.role) : false;
+    // Liste des utilisateurs (emails) : réservée aux administrateurs —
+    // un MANAGER/ACCOUNTANT n'en a pas besoin et ne doit pas la lire.
     const [taxes, fxRates, accounts, users] = await Promise.all([
       db.tax.findMany({ where: { agencyId: agency.id }, orderBy: { name: "asc" } }),
       db.fxRate.findMany({ where: { agencyId: agency.id }, orderBy: { code: "asc" } }),
       db.account.findMany({ where: { agencyId: agency.id }, orderBy: { name: "asc" } }),
-      db.user.findMany({
-        where: { agencyId: agency.id },
-        select: { id: true, name: true, email: true, role: true, active: true, createdAt: true },
-        orderBy: { name: "asc" },
-      }),
+      admin
+        ? db.user.findMany({
+            where: { agencyId: agency.id },
+            select: { id: true, name: true, email: true, role: true, active: true, createdAt: true },
+            orderBy: { name: "asc" },
+          })
+        : Promise.resolve([]),
     ]);
     return NextResponse.json({
       agency: {
@@ -65,8 +75,47 @@ export async function PUT(req: NextRequest) {
     const agency = await getAgency();
     const body = await req.json();
     const data: Record<string, unknown> = {};
-    for (const f of ["name", "monogram", "accentColor", "currency", "address", "phone", "email", "legalMentions", "invoicePrefix", "receiptPrefix"]) {
-      if (body[f] !== undefined) data[f] = body[f];
+
+    // Identité : valeurs bornées et formatées (monogramme, préfixes, couleur, devise)
+    const name = bounded(body.name, 200);
+    if (name) data.name = name;
+    if (body.monogram !== undefined) {
+      const monogram = String(body.monogram ?? "").trim();
+      if (monogram && !/^[A-Za-z0-9]{1,3}$/.test(monogram)) {
+        throw new BusinessError("Monogramme invalide (1 à 3 lettres ou chiffres)");
+      }
+      data.monogram = monogram || agency.monogram;
+    }
+    if (body.accentColor !== undefined) {
+      const color = String(body.accentColor ?? "").trim();
+      if (color && !/^#[0-9a-fA-F]{6}$/.test(color)) {
+        throw new BusinessError("Couleur d'accent invalide (format #RRGGBB attendu)");
+      }
+      data.accentColor = color || agency.accentColor;
+    }
+    if (body.currency !== undefined) {
+      const currency = String(body.currency ?? "").trim().toUpperCase();
+      if (currency && !/^[A-Z]{3}$/.test(currency)) {
+        throw new BusinessError("Devise invalide (code à 3 lettres, ex. GNF)");
+      }
+      data.currency = currency || agency.currency;
+    }
+    if (body.invoicePrefix !== undefined) {
+      const prefix = String(body.invoicePrefix ?? "").trim();
+      if (prefix && !/^[A-Za-z0-9]{1,5}$/.test(prefix)) {
+        throw new BusinessError("Préfixe de facture invalide (1 à 5 caractères alphanumériques)");
+      }
+      data.invoicePrefix = prefix || agency.invoicePrefix;
+    }
+    if (body.receiptPrefix !== undefined) {
+      const prefix = String(body.receiptPrefix ?? "").trim();
+      if (prefix && !/^[A-Za-z0-9]{1,5}$/.test(prefix)) {
+        throw new BusinessError("Préfixe de quittance invalide (1 à 5 caractères alphanumériques)");
+      }
+      data.receiptPrefix = prefix || agency.receiptPrefix;
+    }
+    for (const [f, max] of [["address", 300], ["phone", 40], ["email", 200], ["legalMentions", 2000]] as const) {
+      if (body[f] !== undefined) data[f] = bounded(body[f], max);
     }
     // Verrouillage de période : ISO string ou null (lévation du verrou)
     if (body.lockedUntil !== undefined) {
@@ -79,8 +128,10 @@ export async function PUT(req: NextRequest) {
           label: "Verrouillage levé",
         });
       } else {
-        const locked = new Date(body.lockedUntil);
-        if (!Number.isFinite(locked.getTime())) {
+        // parseFlexibleDate : « 2026-03-01 » est interprété en heure locale,
+        // pas en minuit UTC (le verrou s'appliquerait un jour trop tôt)
+        const locked = parseFlexibleDate(body.lockedUntil);
+        if (!locked) {
           return NextResponse.json({ error: "Date de verrouillage invalide" }, { status: 400 });
         }
         await db.agency.update({ where: { id: agency.id }, data: { lockedUntil: locked } });
@@ -129,6 +180,9 @@ export async function PUT(req: NextRequest) {
     }
     return NextResponse.json({ ok: true });
   } catch (e) {
+    if (e instanceof BusinessError) {
+      return NextResponse.json({ error: e.message }, { status: e.status });
+    }
     console.error(e);
     return NextResponse.json({ error: "Erreur de mise à jour" }, { status: 500 });
   }
@@ -166,16 +220,29 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ id: fx.id }, { status: 201 });
     }
     if (body.kind === "account") {
-      const account = await db.account.create({
-        data: {
-          agencyId: agency.id, name: String(body.name || "Nouveau compte"),
-          type: body.type || "CASH", balance: Number(body.balance) || 0,
-        },
+      const name = bounded(body.name, 200) || "Nouveau compte";
+      const type = optionalEnum(ACCOUNT_TYPES, body.type, "Type de compte") ?? "CASH";
+      const balance = Number(body.balance) || 0;
+      if (!Number.isFinite(balance)) {
+        return NextResponse.json({ error: "Solde invalide" }, { status: 400 });
+      }
+      // Solde d'ouverture matérialisé en Tx (invariant solde = Σ mouvements)
+      const account = await transaction(db, async (tx) => {
+        const created = await tx.account.create({
+          data: { agencyId: agency.id, name, type, balance },
+        });
+        if (balance !== 0) {
+          await createOpeningTx(tx, { agencyId: agency.id, accountId: created.id, balance });
+        }
+        return created;
       });
       return NextResponse.json({ id: account.id }, { status: 201 });
     }
     return NextResponse.json({ error: "Type inconnu" }, { status: 400 });
   } catch (e) {
+    if (e instanceof BusinessError) {
+      return NextResponse.json({ error: e.message }, { status: e.status });
+    }
     console.error(e);
     return NextResponse.json({ error: "Erreur de création" }, { status: 500 });
   }
@@ -215,19 +282,28 @@ export async function DELETE(req: NextRequest) {
     if (kind === "tax") await db.tax.deleteMany({ where: { id, agencyId: agency.id } });
     else if (kind === "fx") await db.fxRate.deleteMany({ where: { id, agencyId: agency.id } });
     else if (kind === "account") {
-      // Un compte avec des mouvements ne peut pas être supprimé (intégrité financière)
-      const txCount = await db.tx.count({ where: { accountId: id, agencyId: agency.id } });
-      if (txCount > 0) {
-        return NextResponse.json(
-          { error: `Ce compte porte ${txCount} mouvement(s) — supprimez ou réaffectez-les d'abord.` },
-          { status: 409 }
-        );
-      }
-      await db.account.deleteMany({ where: { id, agencyId: agency.id } });
+      // Un compte avec des mouvements réels ne peut pas être supprimé.
+      // Les Tx de solde d'ouverture (OPENING) sont supprimés avec lui.
+      await transaction(db, async (tx) => {
+        await tx.tx.deleteMany({
+          where: { accountId: id, agencyId: agency.id, refType: OPENING_REF_TYPE },
+        });
+        const remaining = await tx.tx.count({ where: { accountId: id, agencyId: agency.id } });
+        if (remaining > 0) {
+          throw new BusinessError(
+            `Ce compte porte ${remaining} mouvement(s) — supprimez ou réaffectez-les d'abord.`,
+            409
+          );
+        }
+        await tx.account.deleteMany({ where: { id, agencyId: agency.id } });
+      });
     }
     else return NextResponse.json({ error: "Type inconnu" }, { status: 400 });
     return NextResponse.json({ ok: true });
   } catch (e) {
+    if (e instanceof BusinessError) {
+      return NextResponse.json({ error: e.message }, { status: e.status });
+    }
     console.error(e);
     return NextResponse.json({ error: "Erreur de suppression" }, { status: 500 });
   }

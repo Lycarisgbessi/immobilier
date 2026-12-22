@@ -109,6 +109,17 @@ export const LEASE_STATUS: Record<string, string> = {
   ENDED: "Terminé",
 };
 
+export const LEASE_FREQUENCIES: Record<string, string> = {
+  MONTHLY: "Mensuel",
+  QUARTERLY: "Trimestriel",
+  YEARLY: "Annuel",
+};
+
+export const RENEWAL_MODES: Record<string, string> = {
+  TACIT: "Tacite reconduction",
+  FIXED: "Terme fixe",
+};
+
 export const DUE_STATUS: Record<string, string> = {
   UPCOMING: "À venir",
   PAID: "Payé",

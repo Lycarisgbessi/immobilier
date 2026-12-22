@@ -110,7 +110,15 @@ export async function regenerateLeaseSchedules(agencyId: string): Promise<number
         guard++;
       }
       if (duesData.length) {
-        const res = await db.due.createMany({ data: duesData });
+        // skipDuplicates : deux régénérations concurrentes ne doublent pas les
+        // échéances (contrainte @@unique([leaseId, dueDate]) en appui).
+        // ⚠ Non supporté par SQLite (édition Bureau) → optionnel selon le provider.
+        const skipDup = !/^file:/i.test(process.env.DATABASE_URL ?? "");
+        const args = {
+          data: duesData,
+          ...(skipDup ? { skipDuplicates: true } : {}),
+        } as any;
+        const res = await db.due.createMany(args);
         totalCreated += res.count;
       }
     }

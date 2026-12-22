@@ -32,6 +32,21 @@ yarn-error.log*
 
 # env files (can opt-in for committing if needed)
 .env*
+!.env.example
+
+# archives de sauvegarde locales (jamais dans le dépôt)
+IMMOBILIER
+*.tar
+
+# artefacts de l'édition Bureau
+desktop-dist/
+updates-feed/
+
+# console éditeur : secrets et dépendances
+vendor-console/node_modules/
+vendor-console/keys/
+vendor-console/.env
+vendor-console/db/
 
 # vercel
 .vercel
@@ -51,4 +66,14 @@ prompt
 
 server.log
 # Skills directory
-/skills/
+/skills/prisma/schema.desktop.prisma
+
+# Bases SQLite locales (dev)
+db/*.db
+*.sqlite
+
+# Outils locaux / artefacts de scan
+.mimosa/
+src/.mimosa/
+src/app/api/.mimosa/
+.rtmp/

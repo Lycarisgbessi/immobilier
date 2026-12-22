@@ -597,7 +597,7 @@ function LeaseDetailDialog({
                               <StatusBadge label={label(DUE_STATUS, d.status)} tone={DUE_STATUS_TONE[d.status] ?? "neutral"} />
                             </td>
                             <td className="px-3 py-1.5 text-right">
-                              {reste > 0 && (
+                              {reste > 0 && canWrite && (
                                 <Button
                                   variant="outline"
                                   size="sm"

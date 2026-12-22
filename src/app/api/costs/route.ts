@@ -3,6 +3,10 @@ import { db } from "@/lib/db";
 import { getAgencyId, getScope, assertUnlocked, PeriodLockedError } from "@/lib/agency";
 import { getSessionUser, isStaff } from "@/lib/auth";
 import { writeAudit } from "@/lib/audit";
+import { BusinessError } from "@/lib/errors";
+import { optionalEnum, bounded, boundedRequired, requirePositiveAmount, parseFlexibleDate } from "@/lib/validate";
+import { transaction, createTxWithBalance } from "@/lib/treasury";
+import { COST_CATEGORIES } from "@/lib/constants";
 
 async function requireStaff(): Promise<NextResponse | null> {
   const user = await getSessionUser();
@@ -52,25 +56,25 @@ export async function POST(req: NextRequest) {
 
     const agencyId = await getAgencyId();
     const body = await req.json();
-    if (!body.propertyId || !body.label || !body.amount) {
-      return NextResponse.json({ error: "Bien, libellé et montant requis" }, { status: 400 });
-    }
+    if (!body.propertyId) throw new BusinessError("Bien requis");
+    const label = boundedRequired(body.label, "Libellé", 200);
+    const amount = requirePositiveAmount(body.amount, "Montant");
+    const category = optionalEnum(COST_CATEGORIES, body.category, "Catégorie") ?? "OTHER";
+    const vendor = bounded(body.vendor, 160);
+    const notes = bounded(body.notes, 1000);
+
     const property = await db.property.findFirst({
       where: { id: body.propertyId, agencyId },
       select: { id: true },
     });
-    if (!property) return NextResponse.json({ error: "Bien introuvable" }, { status: 404 });
+    if (!property) throw new BusinessError("Bien introuvable", 404);
     const currency = body.currency || "GNF";
     let rate = 1;
     if (currency !== "GNF") {
       const fx = await db.fxRate.findFirst({ where: { agencyId, code: currency } });
       rate = fx?.rate ?? 1;
     }
-    const amount = Number(body.amount);
-    if (!Number.isFinite(amount) || amount <= 0) {
-      return NextResponse.json({ error: "Montant invalide" }, { status: 400 });
-    }
-    const costDate = body.date ? new Date(body.date) : new Date();
+    const costDate = parseFlexibleDate(body.date) ?? new Date();
     // Verrouillage de période : pas d'écriture rétroactive
     try {
       await assertUnlocked(costDate);
@@ -82,27 +86,34 @@ export async function POST(req: NextRequest) {
     // Coût capitalisé : alimente le coût de revient. Il ne crée une sortie de
     // trésorerie que si l'utilisateur coche « impacte la trésorerie » (recordTx).
     const recordTx = body.recordTx === true;
-    const cost = await db.$transaction(async (tx) => {
+    const cost = await transaction(db, async (tx) => {
       const created = await tx.cost.create({
         data: {
           agencyId,
           propertyId: body.propertyId,
-          category: body.category || "OTHER",
-          label: String(body.label),
+          category,
+          label,
           amount, currency, rate,
           date: costDate,
-          vendor: body.vendor || null,
-          notes: body.notes || null,
+          vendor,
+          notes,
         },
       });
       if (recordTx) {
-        await tx.tx.create({
-          data: {
-            agencyId, propertyId: body.propertyId, accountId: body.accountId || null,
-            type: "OUT", category: created.category, label: created.label,
-            amount: amount * rate, currency: "GNF",
-            date: created.date, refType: "COST", refId: created.id,
-          },
+        // Sortie de trésorerie + solde du compte — helper unique
+        // (compte validé dans l'agence ; 404 sinon)
+        await createTxWithBalance(tx, {
+          agencyId,
+          propertyId: body.propertyId,
+          accountId: body.accountId ? String(body.accountId) : null,
+          type: "OUT",
+          category,
+          label,
+          amount: amount * rate,
+          currency: "GNF",
+          date: created.date,
+          refType: "COST",
+          refId: created.id,
         });
       }
       return created;
@@ -111,13 +122,16 @@ export async function POST(req: NextRequest) {
       action: "CREATE",
       entity: "Cost",
       entityId: cost.id,
-      label: String(body.label),
+      label,
       details: { amount: amount * rate, category: cost.category, recordTx },
     });
     return NextResponse.json({ id: cost.id }, { status: 201 });
   } catch (e) {
     const lr = lockedResponse(e);
     if (lr) return lr;
+    if (e instanceof BusinessError) {
+      return NextResponse.json({ error: e.message }, { status: e.status });
+    }
     console.error(e);
     return NextResponse.json({ error: "Erreur de création" }, { status: 500 });
   }

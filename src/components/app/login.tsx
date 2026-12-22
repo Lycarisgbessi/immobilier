@@ -5,7 +5,8 @@ import { useTheme } from "next-themes";
 import { Moon, Sun, ArrowRight, ArrowLeft, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { apiPost } from "@/lib/client";
-import { inputCls } from "./ui/bits";
+import { inputCls, Field } from "./ui/bits";
+import { Button } from "@/components/ui/button";
 
 const DEMO_ACCOUNTS = [
   { email: "admin@kagna.gn", label: "Aïssatou Diallo — Administrateur" },
@@ -14,7 +15,7 @@ const DEMO_ACCOUNTS = [
 ];
 
 /** Modes de l'écran d'accès : connexion, demande de code, réinitialisation par code. */
-type LoginMode = "login" | "forgot" | "reset";
+type LoginMode = "login" | "forgot" | "reset" | "signup";
 
 const btnPrimaryCls =
   "flex h-10 w-full items-center justify-center gap-2 rounded-md bg-primary text-[14px] font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-60";
@@ -41,6 +42,9 @@ export function Login({ onLoggedIn }: { onLoggedIn: () => void }) {
       await apiPost("/api/auth/login", { email, password });
       toast.success("Connexion réussie");
       onLoggedIn();
+      // Miroir offline en arrière-plan : JWT, session locale, téléchargement
+      // complet au premier login, incrémental ensuite. Non bloquant.
+      void import("@/lib/offline/sync").then((m) => m.initSessionMirror(email, password));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Connexion impossible");
     } finally {
@@ -166,6 +170,17 @@ export function Login({ onLoggedIn }: { onLoggedIn: () => void }) {
                 </button>
               </div>
 
+              <div className="mt-3 text-center">
+                <button
+                  type="button"
+                  onClick={() => setMode("signup")}
+                  className={linkCls}
+                  data-testid="link-signup"
+                >
+                  Nouvelle agence&nbsp;? Créer un compte d&apos;essai
+                </button>
+              </div>
+
               <div className="mt-8 rounded-[10px] border bg-card p-4">
                 <p className="text-[12px] font-medium uppercase tracking-[0.08em] text-muted-foreground">
                   Comptes de démonstration
@@ -213,6 +228,14 @@ export function Login({ onLoggedIn }: { onLoggedIn: () => void }) {
                 setMode("login");
                 setPassword("");
               }}
+            />
+          )}
+
+          {mode === "signup" && (
+            <SignupView
+              key="signup"
+              onBack={() => setMode("login")}
+              onCreated={() => setMode("login")}
             />
           )}
         </div>
@@ -425,5 +448,114 @@ function ResetPasswordView({
         </button>
       </form>
     </div>
+  );
+}
+
+// ————— Inscription d'une nouvelle agence (SaaS hébergé — essai gratuit 14 j) —————
+function SignupView({
+  onBack,
+  onCreated,
+}: {
+  onBack: () => void;
+  onCreated: () => void;
+}) {
+  const [form, setForm] = React.useState({
+    agencyName: "",
+    contactName: "",
+    email: "",
+    password: "",
+    confirm: "",
+  });
+  const [busy, setBusy] = React.useState(false);
+  const [done, setDone] = React.useState<string | null>(null);
+  const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement>) =>
+    setForm((f) => ({ ...f, [k]: e.target.value }));
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!form.agencyName.trim() || !form.email.trim()) {
+      toast.error("Nom d'agence et email sont requis.");
+      return;
+    }
+    if (form.password.length < 8) {
+      toast.error("Le mot de passe doit contenir au moins 8 caractères.");
+      return;
+    }
+    if (form.password !== form.confirm) {
+      toast.error("Les mots de passe ne correspondent pas.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch("/api/saas/signup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          agencyName: form.agencyName.trim(),
+          email: form.email.trim(),
+          password: form.password,
+          contactName: form.contactName.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        toast.error(data.error ?? "Inscription impossible");
+        return;
+      }
+      setDone(data.agency.trialEndsAt);
+      onCreated();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Erreur d'inscription");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (done) {
+    return (
+      <div className="rounded-[14px] border bg-card p-6 shadow-sm" role="status">
+        <h1 className="font-display text-[24px] font-medium">Agence créée</h1>
+        <p className="mt-3 text-[13.5px] leading-relaxed text-muted-foreground">
+          Votre essai gratuit de 14 jours est actif. Connectez-vous avec votre email
+          ({form.email}) et votre mot de passe pour commencer.
+        </p>
+        <Button className="mt-4 w-full" onClick={onBack}>
+          Retour à la connexion
+        </Button>
+      </div>
+    );
+  }
+
+  return (
+    <form onSubmit={submit} className="space-y-3.5 rounded-[14px] border bg-card p-6 shadow-sm">
+      <h1 className="font-display text-[24px] font-medium">Créer une agence</h1>
+      <p className="text-[12.5px] text-muted-foreground">
+        Essai gratuit de 14 jours — sans engagement. Vos données sont hébergées en mode cloud.
+      </p>
+      <Field label="Nom de l'agence" required>
+        <input value={form.agencyName} onChange={set("agencyName")} className={inputCls} placeholder="Ex. Immobilière Kagna & Associés" autoFocus />
+      </Field>
+      <Field label="Personne de contact">
+        <input value={form.contactName} onChange={set("contactName")} className={inputCls} placeholder="Nom et prénom" />
+      </Field>
+      <Field label="Email administrateur" required>
+        <input value={form.email} onChange={set("email")} className={inputCls} type="email" placeholder="direction@agence.gn" autoComplete="email" />
+      </Field>
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+        <Field label="Mot de passe" required hint="8 caractères minimum">
+          <input value={form.password} onChange={set("password")} className={inputCls} type="password" autoComplete="new-password" />
+        </Field>
+        <Field label="Confirmation" required>
+          <input value={form.confirm} onChange={set("confirm")} className={inputCls} type="password" autoComplete="new-password" />
+        </Field>
+      </div>
+      <Button type="submit" className="w-full" disabled={busy}>
+        {busy ? <Loader2 className="size-4 animate-spin" /> : null}
+        {busy ? "Création…" : "Créer mon agence (essai 14 jours)"}
+      </Button>
+      <button type="button" onClick={onBack} className={linkCls + " mx-auto block"}>
+        ← Retour à la connexion
+      </button>
+    </form>
   );
 }

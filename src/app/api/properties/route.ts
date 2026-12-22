@@ -3,7 +3,14 @@ import { db } from "@/lib/db";
 import { getAgencyId, getScope } from "@/lib/agency";
 import { getSessionUser, isAdmin, isStaff } from "@/lib/auth";
 import { writeAudit } from "@/lib/audit";
+import { BusinessError } from "@/lib/errors";
+import {
+  optionalEnum, bounded, boundedRequired, isSafePhotoRef,
+} from "@/lib/validate";
 import { computeAllMetrics, toPublicMetrics } from "@/lib/calc";
+import {
+  PROPERTY_TYPES, PROPERTY_STATUS, PROPERTY_PURPOSE, ACQUISITION_MODES,
+} from "@/lib/constants";
 import type { Prisma } from "@prisma/client";
 
 async function requireStaff(): Promise<NextResponse | null> {
@@ -95,16 +102,32 @@ export async function POST(req: NextRequest) {
     const agencyId = await getAgencyId();
     const body = await req.json();
 
+    // ───── Quota plan SaaS (biens racines) ─────
+    const agency = await db.agency.findUnique({ where: { id: agencyId }, select: { maxProperties: true } });
+    if (agency && !body.bulk && !body.parentId) {
+      const count = await db.property.count({ where: { agencyId, parentId: null } });
+      if (count >= agency.maxProperties) {
+        return NextResponse.json(
+          {
+            error: `Quota atteint : votre plan autorise ${agency.maxProperties} biens (${count} présents). Passez au plan supérieur ou supprimez un bien.`,
+            code: "QUOTA",
+          },
+          { status: 403 }
+        );
+      }
+    }
+
     if (body.bulk && body.parentId) {
       // Création en masse : N étages × M unités
       const bulk: BulkSpec = body.bulk;
       const levels = Math.max(1, Math.min(60, Number(bulk.levels) || 1));
       const perLevel = Math.max(1, Math.min(20, Number(bulk.perLevel) || 1));
-      const prefix = String(bulk.prefix ?? "Appartement");
+      const prefix = bounded(bulk.prefix, 100) ?? "Appartement";
+      const unitType = optionalEnum(PROPERTY_TYPES, bulk.type, "Type d'unité") ?? "APARTMENT";
       const parent = await db.property.findFirst({
         where: { id: body.parentId, agencyId },
       });
-      if (!parent) return NextResponse.json({ error: "Bien parent introuvable" }, { status: 404 });
+      if (!parent) throw new BusinessError("Bien parent introuvable", 404);
 
       const created: Prisma.PropertyCreateManyInput[] = [];
       for (let level = 1; level <= levels; level++) {
@@ -118,7 +141,7 @@ export async function POST(req: NextRequest) {
             ownerId: parent.ownerId,
             name: `${prefix} ${suffix}`,
             reference: parent.reference ? `${parent.reference}-${suffix}` : null,
-            type: bulk.type ?? "APARTMENT",
+            type: unitType,
             areaSqm: bulk.areaSqm ?? null,
             level,
             purpose: "RENTAL",
@@ -139,28 +162,51 @@ export async function POST(req: NextRequest) {
 
     const data: Record<string, unknown> = {
       agencyId,
-      name: String(body.name ?? "").trim(),
-      type: body.type ?? "APARTMENT",
+      name: boundedRequired(body.name, "Le nom", 200),
+      type: optionalEnum(PROPERTY_TYPES, body.type, "Type de bien") ?? "APARTMENT",
     };
-    if (!data.name) return NextResponse.json({ error: "Le nom est requis" }, { status: 400 });
 
-    const optionalFields = [
-      "reference", "customType", "address", "city", "description", "photoUrl",
-      "purpose", "status", "acquisitionMode",
+    const boundedFields: [string, unknown, number][] = [
+      ["reference", body.reference, 100],
+      ["customType", body.customType, 100],
+      ["address", body.address, 300],
+      ["city", body.city, 100],
+      ["description", body.description, 4000],
     ];
-    for (const f of optionalFields) {
-      if (body[f] !== undefined && body[f] !== null && body[f] !== "") data[f] = body[f];
+    for (const [f, v, max] of boundedFields) {
+      const val = bounded(v, max);
+      if (val) data[f] = val;
+    }
+    const purpose = optionalEnum(PROPERTY_PURPOSE, body.purpose, "Destination");
+    if (purpose) data.purpose = purpose;
+    const status = optionalEnum(PROPERTY_STATUS, body.status, "Statut");
+    if (status) data.status = status;
+    const acquisitionMode = optionalEnum(ACQUISITION_MODES, body.acquisitionMode, "Mode d'acquisition");
+    if (acquisitionMode) data.acquisitionMode = acquisitionMode;
+    if (body.photoUrl !== undefined && body.photoUrl !== null && body.photoUrl !== "") {
+      if (!isSafePhotoRef(body.photoUrl)) {
+        throw new BusinessError("Photo invalide (chemin local ou image png/jpeg/webp/gif attendu)");
+      }
+      data.photoUrl = body.photoUrl;
     }
     for (const f of ["areaSqm", "rooms", "level", "gpsLat", "gpsLng", "targetRent", "currentValue"]) {
       if (body[f] !== undefined && body[f] !== null && body[f] !== "") {
         const n = Number(body[f]);
         if (!Number.isFinite(n)) {
-          return NextResponse.json({ error: `Valeur numérique invalide : ${f}` }, { status: 400 });
+          throw new BusinessError(`Valeur numérique invalide : ${f}`);
         }
         data[f] = n;
       }
     }
-    if (body.ownerId) data.ownerId = body.ownerId;
+    if (body.ownerId) {
+      // Propriétaire vérifié dans l'agence (sinon FK violée → 500)
+      const owner = await db.owner.findFirst({
+        where: { id: String(body.ownerId), agencyId },
+        select: { id: true },
+      });
+      if (!owner) throw new BusinessError("Propriétaire introuvable dans cette agence", 400);
+      data.ownerId = owner.id;
+    }
 
     const property = await db.property.create({ data: data as never });
     await writeAudit(db, {
@@ -172,6 +218,9 @@ export async function POST(req: NextRequest) {
     });
     return NextResponse.json({ id: property.id }, { status: 201 });
   } catch (e) {
+    if (e instanceof BusinessError) {
+      return NextResponse.json({ error: e.message }, { status: e.status });
+    }
     console.error(e);
     return NextResponse.json({ error: "Erreur de création" }, { status: 500 });
   }

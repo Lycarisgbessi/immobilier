@@ -78,6 +78,24 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Cet email est déjà utilisé" }, { status: 409 });
     }
 
+    // ───── Quota plan SaaS (utilisateurs de l'agence) ─────
+    const agency = await db.agency.findUnique({
+      where: { id: sessionUser.agencyId },
+      select: { maxUsers: true },
+    });
+    if (agency) {
+      const count = await db.user.count({ where: { agencyId: sessionUser.agencyId } });
+      if (count >= agency.maxUsers) {
+        return NextResponse.json(
+          {
+            error: `Quota atteint : votre plan autorise ${agency.maxUsers} utilisateurs (${count} présents). Passez au plan supérieur.`,
+            code: "QUOTA",
+          },
+          { status: 403 }
+        );
+      }
+    }
+
     // Cloisonnement propriétaire : l'entité Owner doit appartenir à l'agence
     let ownerId: string | null = null;
     if (body.ownerId) {

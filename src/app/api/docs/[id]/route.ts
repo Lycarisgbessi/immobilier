@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { getAgencyId } from "@/lib/agency";
+import { getAgencyId, getScope } from "@/lib/agency";
 import { getSessionUser, isStaff } from "@/lib/auth";
 import { writeAudit } from "@/lib/audit";
+import { BusinessError } from "@/lib/errors";
+import { isSafeDocumentDataUrl } from "@/lib/validate";
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -18,10 +20,27 @@ async function requireStaff(): Promise<NextResponse | null> {
 export async function GET(_req: NextRequest, { params }: Params) {
   try {
     const { id } = await params;
-    const agencyId = await getAgencyId();
-    const doc = await db.doc.findFirst({ where: { id, agencyId } });
+    const { agencyId, ownerId } = await getScope();
+    // Cloisonnement propriétaire : document rattaché à ses biens (ou unités)
+    const doc = await db.doc.findFirst({
+      where: {
+        id,
+        agencyId,
+        ...(ownerId
+          ? { property: { OR: [{ ownerId }, { parent: { ownerId } }] } }
+          : {}),
+      },
+    });
     if (!doc) return NextResponse.json({ error: "Document introuvable" }, { status: 404 });
     if (!doc.dataUrl) return NextResponse.json({ error: "Fichier non stocké" }, { status: 404 });
+    // Défense en profondeur (anti-XSS) : un contenu stocké avant durcissement
+    // et hors whitelist n'est jamais servi — le client proposera le téléchargement.
+    if (!isSafeDocumentDataUrl(doc.dataUrl)) {
+      return NextResponse.json(
+        { error: "Type de fichier non autorisé — téléchargement bloqué" },
+        { status: 415 }
+      );
+    }
     return NextResponse.json({ dataUrl: doc.dataUrl, mimeType: doc.mimeType, fileName: doc.fileName });
   } catch (e) {
     console.error(e);

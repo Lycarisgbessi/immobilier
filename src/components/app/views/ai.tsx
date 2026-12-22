@@ -101,7 +101,8 @@ export function AiView() {
     }
   }, [pending]);
 
-  // Intention globale : question préparée depuis un autre écran (askAi)
+  // Intention globale : question pré-remplie dans le store (aiSeed — réservé
+  // à un futur point d'entrée ; plus aucun écran ne la pose aujourd'hui)
   React.useEffect(() => {
     if (seed && !seedSent.current) {
       seedSent.current = true;
