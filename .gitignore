@@ -78,3 +78,7 @@ db/*.db
 src/.mimosa/
 src/app/api/.mimosa/
 .rtmp/
+
+# Lockfile npm généré sous Windows : incomplet pour les binaires Linux
+# (lightningcss/swc) — le verrou local est bun.lock ; Render installe via npm install
+package-lock.json
