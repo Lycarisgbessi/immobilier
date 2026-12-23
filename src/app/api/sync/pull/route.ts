@@ -75,8 +75,20 @@ export async function GET(req: NextRequest) {
   try {
     const payload = auth(req);
     if (!payload) return NextResponse.json({ error: "Authentification JWT requise" }, { status: 401 });
+    // Projection explicite : smtpPass est WRITE-ONLY (jamais envoyée aux
+    // clients — elle finirait sinon dans le miroir local de chaque poste).
     const agency = await db.agency.findUnique({
       where: { id: payload.agencyId },
+      select: {
+        id: true, name: true, monogram: true, accentColor: true, currency: true,
+        address: true, phone: true, email: true,
+        status: true, plan: true, maxProperties: true, maxUsers: true,
+        trialEndsAt: true, lastLoginAt: true, legalMentions: true,
+        invoicePrefix: true, receiptPrefix: true, invoiceCounter: true,
+        auditRetentionDays: true, lockedUntil: true,
+        smtpHost: true, smtpPort: true, smtpUser: true, smtpFrom: true,
+        smtpSecure: true, createdAt: true,
+      },
     });
     const lockReason = agencyLock(payload, agency);
     if (lockReason) return NextResponse.json({ error: lockReason, code: "LICENSE_REQUIRED" }, { status: 423 });
