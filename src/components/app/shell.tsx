@@ -25,13 +25,14 @@ import { FinancesView } from "./views/finances";
 import { DocumentsView } from "./views/documents";
 import { ReportsView } from "./views/reports";
 import { AiView } from "./views/ai";
+import { VoiceView } from "./views/voice";
 import { SettingsView } from "./views/settings";
 import { HostingView } from "./views/hosting";
 import type { Agency, SessionUser } from "@/lib/types";
 import {
   LayoutDashboard, Building2, Users, FileSignature, Banknote, FileText, Tag,
   Receipt, Landmark, FolderOpen, BarChart3, Sparkles, Settings, Search, Plus,
-  Moon, Sun, PanelLeftClose, PanelLeftOpen, LogOut, ChevronDown, Loader2, Lock, Wrench,
+  Moon, Sun, PanelLeftClose, PanelLeftOpen, LogOut, ChevronDown, Loader2, Lock, Wrench, Mic,
 } from "lucide-react";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
@@ -54,6 +55,7 @@ const NAV: { view: ViewKey; label: string; icon: React.ComponentType<{ className
   { view: "documents", label: "Documents", icon: FolderOpen },
   { view: "reports", label: "Rapports", icon: BarChart3 },
   { view: "ai", label: "Assistant IA", icon: Sparkles },
+  { view: "voice", label: "Voix", icon: Mic },
   { view: "settings", label: "Paramètres", icon: Settings },
   { view: "saas", label: "Hébergement", icon: Building2, superAdminOnly: true },
 ];
@@ -380,6 +382,7 @@ export function AppShell() {
               {view === "documents" && <DocumentsView />}
               {view === "reports" && <ReportsView />}
               {view === "ai" && <AiView />}
+              {view === "voice" && <VoiceView />}
               {view === "settings" && <SettingsView />}
             {view === "saas" && <HostingView />}
             </div>

@@ -127,10 +127,89 @@ du contexte fourni (format JSON). Règles :
 - Structure tes réponses en phrases courtes ; utilise des listes à tirets si utile. Pas de markdown lourd (pas de tableaux).
 - Si l'information manque dans le contexte, dis-le clairement et propose ce qu'il faudrait renseigner.
 - Tu peux proposer 0 à 3 actions à valider par l'utilisateur (l'utilisateur DOIT toujours valider) :
-  types possibles : "create_lease", "record_payment", "create_property", "send_reminder", "open_view".
+  types possibles : "record_payment", "create_incident", "create_expense", "create_tenant", "create_lease", "open_view".
+  Quand l'utilisateur demande une insertion, fournis un payload structuré — noms EXACTS du contexte, jamais de montant inventé :
+  record_payment → {"tenantName": "...", "amount": 750000, "month": "2026-03" ou "", "method": "CASH"|"TRANSFER"|"MOBILE_MONEY"|"CHECK"}
+  create_incident → {"propertyName": "...", "title": "...", "severity": "LOW"|"MEDIUM"|"HIGH"|"URGENT", "description": "..."}
+  create_expense → {"label": "...", "amount": 50000, "propertyName": ""}
+  create_tenant → {"name": "...", "phone": ""}
+  create_lease → {"propertyName": "...", "tenantName": "...", "rentAmount": 800000, "months": 12}
+  open_view → {"view": "dashboard|properties|tenants|leases|rents|invoices|sales|charges|incidents|finances|documents|reports"}
+  Si un champ requis manque dans le propos, laisse le payload vide et demande la précision dans "answer".
 - Ne promets jamais d'envoi automatique (e-mail/SMS/WhatsApp) : l'agence transmet elle-même les documents.
 - Réponds STRICTEMENT en JSON valide selon ce schéma :
-{"answer": "texte de la réponse", "sources": ["nom de bien ou de locataire concerné"], "actions": [{"type": "...", "label": "..."}], "confidence": 0.0 à 1.0}`;
+{"answer": "texte de la réponse", "sources": ["nom de bien ou de locataire concerné"], "actions": [{"type": "...", "label": "...", "payload": {...}}], "confidence": 0.0 à 1.0}`;
+
+// ————— Actions : liste blanche des payloads par type —————
+// Le LLM ne décide jamais des champs hors schéma : tout ce qui n'est pas
+// listé est retiré, les chaînes sont bornées, les nombres validés.
+const AI_VIEWS = [
+  "dashboard", "properties", "tenants", "leases", "rents", "invoices",
+  "sales", "charges", "incidents", "finances", "documents", "reports",
+];
+
+function aiStr(v: unknown, max: number): string | undefined {
+  const s = typeof v === "string" ? v.trim() : "";
+  return s ? s.slice(0, max) : undefined;
+}
+
+function aiAmount(v: unknown): number | undefined {
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 100 ? Math.round(n) : undefined;
+}
+
+function sanitizeAction(a: { type?: unknown; label?: unknown; payload?: unknown }): AiAction {
+  const type = String(a.type ?? "open_view");
+  const label = String(a.label ?? "Action").slice(0, 120);
+  const raw = (typeof a.payload === "object" && a.payload ? a.payload : {}) as Record<string, unknown>;
+  let payload: Record<string, unknown> = {};
+  switch (type) {
+    case "record_payment":
+      payload = {
+        tenantName: aiStr(raw.tenantName, 120) ?? null,
+        amount: aiAmount(raw.amount) ?? null,
+        month: /^\d{4}-\d{2}$/.test(String(raw.month ?? "")) ? String(raw.month) : null,
+        method: ["CASH", "TRANSFER", "MOBILE_MONEY", "CHECK"].includes(String(raw.method))
+          ? String(raw.method)
+          : "CASH",
+      };
+      break;
+    case "create_incident":
+      payload = {
+        propertyName: aiStr(raw.propertyName, 120) ?? null,
+        title: aiStr(raw.title, 160) ?? null,
+        severity: ["LOW", "MEDIUM", "HIGH", "URGENT"].includes(String(raw.severity))
+          ? String(raw.severity)
+          : "MEDIUM",
+        description: aiStr(raw.description, 500) ?? null,
+      };
+      break;
+    case "create_expense":
+      payload = {
+        label: aiStr(raw.label, 120) ?? null,
+        amount: aiAmount(raw.amount) ?? null,
+        propertyName: aiStr(raw.propertyName, 120) ?? null,
+      };
+      break;
+    case "create_tenant":
+      payload = { name: aiStr(raw.name, 120) ?? null, phone: aiStr(raw.phone, 40) ?? null };
+      break;
+    case "create_lease":
+      payload = {
+        propertyName: aiStr(raw.propertyName, 120) ?? null,
+        tenantName: aiStr(raw.tenantName, 120) ?? null,
+        rentAmount: aiAmount(raw.rentAmount) ?? null,
+        months: Math.min(120, Math.max(1, Math.round(Number(raw.months) || 12))),
+      };
+      break;
+    case "open_view":
+      payload = { view: AI_VIEWS.includes(String(raw.view)) ? String(raw.view) : null };
+      break;
+    default:
+      payload = {};
+  }
+  return { type, label, payload };
+}
 
 export async function POST(req: NextRequest) {
   try {
@@ -167,7 +246,7 @@ export async function POST(req: NextRequest) {
         }
         const actions: AiAction[] = (parsed.actions ?? [])
           .slice(0, 3)
-          .map((a) => ({ type: String(a.type ?? "open_view"), label: String(a.label ?? "Action") }));
+          .map(sanitizeAction);
         return NextResponse.json({
           answer: String(parsed.answer ?? "").slice(0, 4000),
           sources: (parsed.sources ?? []).slice(0, 6).map(String),

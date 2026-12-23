@@ -19,6 +19,18 @@ export interface MetaEntry {
   value: unknown;
 }
 
+// Journal des dictées vocales — STRICTEMENT LOCAL : volontairement hors
+// CHANGELOG_TABLES, jamais synchronisée vers le serveur.
+export interface VoiceJournalEntry {
+  id?: number;                 // auto-incrément local
+  at: string;                  // ISO
+  transcript: string;          // transcription complète
+  kind: string;                // kind principal de la dictée (ou "mixed")
+  validated: number;           // fiches insérées
+  total: number;               // fiches détectées
+  results: string[];           // libellés des insertions (n° de quittance…)
+}
+
 // Colonnes communes à toutes les lignes synchronisées :
 //   agencyId (tenant), updatedAt (LWW), deletedAt (tombstone, null si vivant)
 const NAMES = [
@@ -36,17 +48,28 @@ const schemaShape: Record<string, string> = {};
 for (const n of NAMES) schemaShape[n] = "id, agencyId, updatedAt, deletedAt";
 schemaShape.changeLog = "++id, table, entityId, synced, at";
 schemaShape.meta = "key";
-// v1 : 16 tables métier ; v2 : + échéanciers de vente (saleInstallments).
-// Une base existante monte automatiquement en v2 à l'ouverture.
+schemaShape.voiceJournal = "++id, at";
+// v1 : 16 tables métier ; v2 : + échéanciers de vente (saleInstallments) ;
+// v3 : + journal vocal local (voiceJournal, jamais synchronisé).
+// Une base existante monte automatiquement à la dernière version à l'ouverture.
 const v1Shape = { ...schemaShape };
 delete v1Shape.saleInstallments;
+delete v1Shape.voiceJournal;
+const v2Shape = { ...schemaShape };
+delete v2Shape.voiceJournal;
 db.version(1).stores(v1Shape);
-db.version(2).stores(schemaShape);
+db.version(2).stores(v2Shape);
+db.version(3).stores(schemaShape);
 
 export const tables = {
   changeLog: db.table("changeLog") as Table<ChangeLogEntry, number>,
   meta: db.table("meta") as Table<MetaEntry, string>,
-} as Record<string, Table<unknown, string>> & { changeLog: Table<ChangeLogEntry, number>; meta: Table<MetaEntry, string> };
+  voiceJournal: db.table("voiceJournal") as Table<VoiceJournalEntry, number>,
+} as Record<string, Table<unknown, string>> & {
+  changeLog: Table<ChangeLogEntry, number>;
+  meta: Table<MetaEntry, string>;
+  voiceJournal: Table<VoiceJournalEntry, number>;
+};
 for (const n of NAMES) tables[n] = db.table(n) as Table<unknown, string>;
 
 export { db };

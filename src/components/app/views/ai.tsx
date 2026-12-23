@@ -3,12 +3,18 @@
 // ————— Assistant IA — analyse du portefeuille, actions proposées à valider —————
 import * as React from "react";
 import { toast } from "sonner";
+import { useOnline } from "@reactuses/core";
 import { apiPost } from "@/lib/client";
 import { useApp, type ViewKey } from "@/lib/store";
 import type { AiAction, AiChatResponse } from "@/lib/types";
+import { resolveDrafts, type ResolvedDraft } from "@/lib/voice/resolve";
+import type { DraftFields, DraftKind } from "@/lib/voice/parse";
 import { PageHeader, ProgressLux } from "@/components/app/ui/bits";
 import { Button } from "@/components/ui/button";
-import { Sparkles, SendHorizontal, TriangleAlert } from "lucide-react";
+import {
+  Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
+} from "@/components/ui/dialog";
+import { Sparkles, SendHorizontal, TriangleAlert, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 type Msg = {
@@ -51,15 +57,133 @@ function resolveView(label: string): ViewKey | null {
   return null;
 }
 
+/** Vues ciblables explicitement via payload open_view. */
+const VIEW_KEYS: ViewKey[] = [
+  "dashboard", "properties", "tenants", "leases", "rents", "invoices",
+  "sales", "charges", "incidents", "finances", "documents", "reports",
+];
+
 function confidenceLabel(c: number): { text: string; tone: "success" | "warning" | "danger" } {
   if (c >= 0.75) return { text: "élevée", tone: "success" };
   if (c >= 0.45) return { text: "moyenne", tone: "warning" };
   return { text: "faible", tone: "danger" };
 }
 
+// ————— Exécution réelle des actions d'insertion proposées par l'IA —————
+// Les noms donnés par le LLM sont résolus contre le miroir local (mêmes
+// helpers que la vue Voix), l'utilisateur confirme, puis l'écriture part par
+// apiPost — en ligne ET hors ligne (moteur local + quittance + sync).
+
+const INSERT_KINDS: Record<string, DraftKind> = {
+  record_payment: "payment",
+  create_incident: "incident",
+  create_expense: "expense",
+  create_tenant: "tenant",
+  create_lease: "lease",
+};
+
+const KIND_LABEL: Record<string, string> = {
+  record_payment: "Paiement",
+  create_incident: "Intervention",
+  create_expense: "Dépense",
+  create_tenant: "Locataire",
+  create_lease: "Bail",
+};
+
+const nullFields: DraftFields = {
+  amount: null, date: new Date().toISOString().slice(0, 10), month: null, method: null,
+  tenantName: null, propertyName: null, title: null, description: null, severity: null,
+  label: null, phone: null, rentAmount: null, months: null,
+};
+
+function draftFromAction(a: AiAction): ResolvedDraft {
+  const p = (a.payload ?? {}) as Record<string, unknown>;
+  const kind = INSERT_KINDS[a.type] ?? "payment";
+  const fields: DraftFields = { ...nullFields };
+  if (a.type === "record_payment") {
+    fields.amount = typeof p.amount === "number" ? p.amount : null;
+    fields.month = typeof p.month === "string" && /^\d{4}-\d{2}$/.test(p.month) ? p.month : null;
+    fields.method = typeof p.method === "string" ? p.method : "CASH";
+    fields.tenantName = typeof p.tenantName === "string" ? p.tenantName : null;
+  } else if (a.type === "create_incident") {
+    fields.title = typeof p.title === "string" ? p.title : null;
+    fields.description = typeof p.description === "string" ? p.description : null;
+    fields.severity = typeof p.severity === "string" ? p.severity : "MEDIUM";
+    fields.propertyName = typeof p.propertyName === "string" ? p.propertyName : null;
+  } else if (a.type === "create_expense") {
+    fields.label = typeof p.label === "string" ? p.label : null;
+    fields.amount = typeof p.amount === "number" ? p.amount : null;
+    fields.propertyName = typeof p.propertyName === "string" ? p.propertyName : null;
+  } else if (a.type === "create_tenant") {
+    fields.tenantName = typeof p.name === "string" ? p.name : null;
+    fields.phone = typeof p.phone === "string" ? p.phone : null;
+  } else if (a.type === "create_lease") {
+    fields.propertyName = typeof p.propertyName === "string" ? p.propertyName : null;
+    fields.tenantName = typeof p.tenantName === "string" ? p.tenantName : null;
+    fields.rentAmount = typeof p.rentAmount === "number" ? p.rentAmount : null;
+    fields.months = typeof p.months === "number" ? p.months : 12;
+  }
+  return { id: "ai-action", kind, raw: a.label, confidence: 1, fields, ids: {}, resolved: {}, missing: [] };
+}
+
+/** Corps de la requête d'insertion — mêmes routes que la vue Voix. */
+function buildInsert(d: ResolvedDraft): { route: string; body: Record<string, unknown> } | null {
+  const f = d.fields;
+  const today = new Date().toISOString().slice(0, 10);
+  if (d.kind === "payment") {
+    const body: Record<string, unknown> = {
+      amount: f.amount, method: f.method ?? "CASH", date: today,
+      invoiceType: "RECEIPT", reference: "Assistant IA", notes: d.raw.slice(0, 500),
+    };
+    if (d.ids.dueIds?.length) body.dueIds = d.ids.dueIds;
+    else if (d.ids.leaseId) body.leaseId = d.ids.leaseId;
+    else if (d.ids.propertyId) body.propertyId = d.ids.propertyId;
+    else return null; // aucun tiers identifiable
+    return { route: "/api/payments", body };
+  }
+  if (d.kind === "incident") {
+    return {
+      route: "/api/incidents",
+      body: { title: f.title, description: f.description, severity: f.severity ?? "MEDIUM", propertyId: d.ids.propertyId, reportedAt: today },
+    };
+  }
+  if (d.kind === "expense") {
+    return {
+      route: "/api/tx",
+      body: { type: "OUT", label: f.label, amount: f.amount, category: "OTHER", date: today, propertyId: d.ids.propertyId, notes: "Assistant IA" },
+    };
+  }
+  if (d.kind === "tenant") {
+    return { route: "/api/tenants", body: { name: f.tenantName, phone: f.phone } };
+  }
+  if (d.kind === "lease") {
+    const start = new Date();
+    const end = new Date(start.getTime());
+    end.setMonth(end.getMonth() + (f.months ?? 12));
+    return {
+      route: "/api/leases",
+      body: {
+        propertyId: d.ids.propertyId, tenantId: d.ids.tenantId,
+        startDate: start.toISOString(), endDate: end.toISOString(),
+        rentAmount: f.rentAmount, frequency: "MONTHLY", dueDay: 1,
+      },
+    };
+  }
+  return null;
+}
+
+interface PendingInsert {
+  mi: number; // index du message
+  ai: number; // index de l'action
+  action: AiAction;
+  resolved: ResolvedDraft;
+  busy: boolean;
+}
+
 export function AiView() {
   const seed = useApp((s) => s.aiSeed);
   const setView = useApp((s) => s.setView);
+  const online = useOnline();
 
   const [messages, setMessages] = React.useState<Msg[]>([]);
   const [input, setInput] = React.useState("");
@@ -118,11 +242,52 @@ export function AiView() {
     void send(q);
   };
 
-  const runAction = (a: AiAction) => {
-    toast.success(`Action proposée par l'IA — validée : ${a.label}`);
+  const [insert, setInsert] = React.useState<PendingInsert | null>(null);
+
+  const runAction = async (a: AiAction, mi: number, ai: number) => {
     if (a.type === "open_view") {
-      const target = resolveView(a.label);
+      const v = typeof a.payload?.view === "string" ? a.payload.view : null;
+      const target = (v && VIEW_KEYS.includes(v as ViewKey) ? v : resolveView(a.label)) as ViewKey | null;
       if (target) setView(target); // navigation neutre si aucun écran ne correspond
+      return;
+    }
+    const kind = INSERT_KINDS[a.type];
+    if (!kind) {
+      toast.info("Cette action n'est pas exécutable automatiquement.");
+      return;
+    }
+    // Résolution des noms du LLM contre le miroir local, puis confirmation
+    const [resolved] = await resolveDrafts([draftFromAction(a)]);
+    setInsert({ mi, ai, action: a, resolved, busy: false });
+  };
+
+  const executeInsert = async () => {
+    if (!insert || insert.busy) return;
+    const { mi, ai, resolved } = insert;
+    const built = buildInsert(resolved);
+    if (!built) {
+      toast.error("Impossible d'identifier le tiers concerné — utilisez la vue Voix ou les fiches dédiées.");
+      return;
+    }
+    setInsert({ ...insert, busy: true });
+    try {
+      const r = await apiPost<{ invoiceNumber?: string; id?: string; duesCreated?: number }>(built.route, built.body);
+      const detail = r?.invoiceNumber
+        ? `Quittance ${r.invoiceNumber} émise`
+        : resolved.kind === "lease" && r?.duesCreated != null
+          ? `Bail créé — ${r.duesCreated} échéances générées`
+          : "Enregistré";
+      toast.success(`${KIND_LABEL[insert.action.type] ?? "Action"} : ${detail}`);
+      // Retire l'action du message : elle a été exécutée
+      setMessages((ms) =>
+        ms.map((m, i) =>
+          i === mi && m.actions ? { ...m, actions: m.actions.filter((_, j) => j !== ai) } : m
+        )
+      );
+      setInsert(null);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "L'enregistrement a échoué");
+      setInsert((p) => (p ? { ...p, busy: false } : null));
     }
   };
 
@@ -132,6 +297,18 @@ export function AiView() {
         title="Assistant IA"
         subtitle="Il propose, vous validez — chaque action financière requiert votre confirmation."
       />
+
+      {!online && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-warning/40 bg-warning/10 px-4 py-2.5 text-[13px]">
+          <span>
+            <strong>Hors ligne</strong> — la conversation IA nécessite une connexion, mais la dictée
+            vocale (encaissements, interventions, dépenses) reste pleinement disponible.
+          </span>
+          <Button variant="outline" size="sm" onClick={() => setView("voice")}>
+            Ouvrir la dictée vocale
+          </Button>
+        </div>
+      )}
 
       <div className="mx-auto flex h-[calc(100dvh_-_265px)] min-h-[480px] w-full max-w-3xl flex-col overflow-hidden rounded-[14px] border bg-card">
         {/* Fil de conversation */}
@@ -201,7 +378,7 @@ export function AiView() {
                       <div className="mt-3 space-y-1.5">
                         <div className="flex flex-wrap gap-2">
                           {m.actions.map((a, j) => (
-                            <Button key={j} variant="outline" size="sm" className="h-8 gap-1.5" onClick={() => runAction(a)}>
+                            <Button key={j} variant="outline" size="sm" className="h-8 gap-1.5" onClick={() => void runAction(a, i, j)}>
                               <Sparkles className="size-3.5 text-primary" />
                               {a.label}
                             </Button>
@@ -260,6 +437,70 @@ export function AiView() {
           </p>
         </div>
       </div>
+
+      {/* Confirmation d'une action d'insertion */}
+      <Dialog open={insert !== null} onOpenChange={(o) => (!o ? setInsert(null) : undefined)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Confirmer l'insertion</DialogTitle>
+            <DialogDescription>
+              {insert ? `${KIND_LABEL[insert.action.type] ?? insert.action.type} proposée par l'assistant — vérifiez chaque donnée.` : ""}
+            </DialogDescription>
+          </DialogHeader>
+          {insert && (
+            <div className="space-y-1.5 text-[13.5px]">
+              {insert.resolved.fields.amount != null && (
+                <p><span className="text-muted-foreground">Montant :</span> {insert.resolved.fields.amount.toLocaleString("fr-FR")} GNF</p>
+              )}
+              {insert.resolved.fields.tenantName && (
+                <p><span className="text-muted-foreground">Locataire :</span> {insert.resolved.fields.tenantName}</p>
+              )}
+              {insert.resolved.fields.label && (
+                <p><span className="text-muted-foreground">Libellé :</span> {insert.resolved.fields.label}</p>
+              )}
+              {insert.resolved.fields.title && (
+                <p><span className="text-muted-foreground">Intitulé :</span> {insert.resolved.fields.title}</p>
+              )}
+              {insert.resolved.fields.rentAmount != null && (
+                <p><span className="text-muted-foreground">Loyer :</span> {insert.resolved.fields.rentAmount.toLocaleString("fr-FR")} GNF / mois</p>
+              )}
+              {insert.resolved.fields.month && (
+                <p><span className="text-muted-foreground">Période :</span> {insert.resolved.fields.month}</p>
+              )}
+              {insert.resolved.resolved.tenantName && (
+                <p className="text-[12.5px] text-muted-foreground">Reconnu : {insert.resolved.resolved.tenantName}</p>
+              )}
+              {insert.resolved.resolved.propertyName && (
+                <p className="text-[12.5px] text-muted-foreground">Bien : {insert.resolved.resolved.propertyName}</p>
+              )}
+              {insert.resolved.kind === "payment" &&
+                !insert.resolved.ids.leaseId &&
+                !insert.resolved.ids.propertyId &&
+                !insert.resolved.ids.dueIds?.length && (
+                  <p className="text-[12.5px] text-destructive">
+                    Locataire ou bien non identifié — l'insertion est bloquée. Précisez le nom ou
+                    passez par la vue Voix.
+                  </p>
+                )}
+              {insert.resolved.kind === "lease" &&
+                (!insert.resolved.ids.propertyId || !insert.resolved.ids.tenantId) && (
+                  <p className="text-[12.5px] text-destructive">
+                    Bien ou locataire non identifié — créez-les d'abord.
+                  </p>
+                )}
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setInsert(null)} disabled={insert?.busy}>
+              Annuler
+            </Button>
+            <Button onClick={() => void executeInsert()} disabled={insert?.busy}>
+              {insert?.busy ? <Loader2 className="size-4 animate-spin" /> : null}
+              Confirmer et enregistrer
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

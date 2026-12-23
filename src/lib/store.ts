@@ -15,6 +15,7 @@ export type ViewKey =
   | "documents"
   | "reports"
   | "ai"
+  | "voice"
   | "settings"
   | "saas";
 
