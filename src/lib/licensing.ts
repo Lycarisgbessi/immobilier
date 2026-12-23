@@ -64,13 +64,13 @@ function fixedFile(name: string): string {
 const LICENSE_FILE = () => fixedFile("license.json");
 
 /**
- * ÉCRITURES : uniquement sous le profil utilisateur (~/.domaine) — chemin
+ * ÉCRITURES : uniquement sous le profil utilisateur (~/.orbis) — chemin
  * déterministe sans composant issu de l'environnement (anti-traversal par
  * construction) et toujours inscriptible (le dossier d'installation peut
  * être en lecture seule). LECTURES : le fichier provisionné par
  * l'installateur (LICENSE_DIR) reste accepté en complément.
  */
-const USER_STATE_DIR = path.join(os.homedir(), ".domaine");
+const USER_STATE_DIR = path.join(os.homedir(), ".orbis");
 const USER_LICENSE_FILE = path.join(USER_STATE_DIR, "license.json");
 const USER_DEBUG_DIR = USER_STATE_DIR;
 
@@ -95,8 +95,8 @@ function publicKeyB64(): string | null {
   } catch {
     /* fichier absent à cet emplacement */
   }
-  // Fallback racine du bundle (DOMAINE_ROOT — à côté de launcher.bat)
-  const root = process.env.DOMAINE_ROOT;
+  // Fallback racine du bundle (ORBIS_ROOT — à côté de launcher.bat)
+  const root = process.env.ORBIS_ROOT;
   if (root) {
     try {
       const base = path.resolve(root);
@@ -178,7 +178,7 @@ async function readStored(): Promise<StoredLicense | null> {
  * Écriture de l'état de licence — SIGNATURE À PRIMITIVES : chaque champ est
  * validé individuellement (type, borne, charset) au point d'écriture ; aucune
  * donnée non vérifiée n'atteint le disque. Chemin CONSTANT sous le profil
- * utilisateur (~/.domaine) : aucun composant issu de l'environnement ou de
+ * utilisateur (~/.orbis) : aucun composant issu de l'environnement ou de
  * la donnée externe (anti path-traversal par construction).
  */
 const B64_RE = /^[A-Za-z0-9+/=]+$/;

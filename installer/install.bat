@@ -1,16 +1,16 @@
 @echo off
 setlocal EnableExtensions
-title Installation de Domaine
+title Installation de Orbis
 
 rem ═══ Installateur immédiat — aucune compilation requise ═══
 rem Placez ce fichier à la racine du dossier d'installation (contenu du bundle
 rem + update-server.txt + license-public-key.txt), puis exécutez-le.
 
 set "SRC=%~dp0"
-set "DEST=%LOCALAPPDATA%\Domaine\app"
+set "DEST=%LOCALAPPDATA%\Orbis\app"
 
 echo ═══════════════════════════════════════════
-echo   DOMAINE — Installation (edition Bureau)
+echo   ORBIS — Installation (edition Bureau)
 echo ═══════════════════════════════════════════
 echo Destination : %DEST%
 echo.
@@ -47,20 +47,20 @@ set "ICO=%DEST%\app\app.ico"
 if exist "%SRC%app.ico" copy /y "%SRC%app.ico" "%DEST%\" >nul && set "ICO=%DEST%\app.ico"
 powershell -NoProfile -Command ^
   "$w=New-Object -ComObject WScript.Shell;" ^
-  "$d=$w.SpecialFolders('Desktop');$s=$w.CreateShortCut($d+'\Domaine.lnk');" ^
+  "$d=$w.SpecialFolders('Desktop');$s=$w.CreateShortCut($d+'\Orbis.lnk');" ^
   "$s.TargetPath='%DEST%\launcher.bat';$s.WorkingDirectory='%DEST%';$s.IconLocation='%ICO%';$s.Save();" ^
-  "$d=$w.SpecialFolders('StartMenu')+'\Programs';$s=$w.CreateShortCut($d+'\Domaine.lnk');" ^
+  "$d=$w.SpecialFolders('StartMenu')+'\Programs';$s=$w.CreateShortCut($d+'\Orbis.lnk');" ^
   "$s.TargetPath='%DEST%\launcher.bat';$s.WorkingDirectory='%DEST%';$s.IconLocation='%ICO%';$s.Save();"
 rem — Entrée Ajout/Suppression de programmes (soft uninstall) —
-reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Domaine" /v DisplayName /t REG_SZ /d "Domaine - Gestion immobilere" /f >nul
-reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Domaine" /v DisplayIcon /t REG_SZ /d "%ICO%" /f >nul
-reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Domaine" /v UninstallString /t REG_SZ /d "\"%DEST%\uninstall.bat\"" /f >nul
+reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Orbis" /v DisplayName /t REG_SZ /d "Orbis - Gestion immobilere" /f >nul
+reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Orbis" /v DisplayIcon /t REG_SZ /d "%ICO%" /f >nul
+reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Orbis" /v UninstallString /t REG_SZ /d "\"%DEST%\uninstall.bat\"" /f >nul
 copy /y "%SRC%uninstall.bat" "%DEST%\" >nul 2>&1
 
 echo [4/4] Termine.
 echo.
-echo ▶ Lancez « Domaine » depuis le Bureau (ou %DEST%\launcher.bat).
+echo ▶ Lancez « Orbis » depuis le Bureau (ou %DEST%\launcher.bat).
 echo ▶ Activez votre licence a la premiere ouverture (cle fournie par l'editeur).
-echo ▶ Vos donnees resteront sur cet ordinateur : %%APPDATA%%\Domaine\data
+echo ▶ Vos donnees resteront sur cet ordinateur : %%APPDATA%%\Orbis\data
 echo.
 pause

@@ -1,7 +1,7 @@
 // ————— Publication d'une mise à jour vers VOTRE serveur —————
 //   node scripts/publish-update.cjs "Notes de la version" [https://updates.mondomaine.gn]
 // Produit :
-//   updates-feed/bundles/domaine-<version>.zip   ← à téléverser sur votre hébergement
+//   updates-feed/bundles/orbis-<version>.zip     ← à téléverser sur votre hébergement
 //   updates-feed/manifest.json                    ← à téléverser à la racine
 // Le client vérifie https://<votre-domaine>/manifest.json (UPDATE_SERVER_URL),
 // télécharge le bundle, vérifie le SHA-256 et applique au redémarrage.
@@ -25,7 +25,7 @@ function main() {
   const version = fs.readFileSync(path.join(DIST, "VERSION"), "utf8").trim();
 
   fs.mkdirSync(path.join(FEED, "bundles"), { recursive: true });
-  const zipName = `domaine-${version}.zip`;
+  const zipName = `orbis-${version}.zip`;
   const zipPath = path.join(FEED, "bundles", zipName);
   fs.rmSync(zipPath, { force: true });
   console.log("Compression du bundle…");

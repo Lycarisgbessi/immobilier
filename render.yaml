@@ -1,4 +1,4 @@
-# ————— Render Blueprint — Domaine (SaaS hébergé) —————
+# ————— Render Blueprint — Orbis (SaaS hébergé) —————
 # Déploiement : Render → New → Blueprint → choisir ce dépôt GitHub.
 # Les variables marquées sync: false se renseignent dans le tableau de bord
 # Render avant le premier déploiement (Environment → Add Environment Variable).
@@ -9,7 +9,7 @@
 
 services:
   - type: web
-    name: domaine-app
+    name: orbis-app
     runtime: node
     plan: starter            # free possible au détriment du démarrage à froid
     region: frankfurt        # le plus proche de la Guinée chez Render (UE)

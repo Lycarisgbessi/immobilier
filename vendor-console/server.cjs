@@ -219,7 +219,7 @@ async function dashboard(res) {
     </tr>`;
   }).join("");
 
-  const html = `<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Domaine — console éditeur</title>
+  const html = `<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Orbis — console éditeur</title>
   <style>
     body{font:14px/1.5 system-ui;margin:24px;color:#1a1a1a}
     h1{font-size:20px} h2{font-size:16px;margin-top:28px}
@@ -234,7 +234,7 @@ async function dashboard(res) {
     form.inline{display:flex;gap:8px;align-items:end;flex-wrap:wrap}
     input{padding:5px 7px}
   </style></head><body>
-  <h1>Domaine — console éditeur</h1>
+  <h1>Orbis — console éditeur</h1>
   <div class="stats">
     <span><b>${acts.length}</b>installations</span>
     <span><b>${active7}</b>actives (7 j)</span>
@@ -263,7 +263,7 @@ async function dashboard(res) {
 function keyGen() {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   const block = () => Array.from({ length: 4 }, () => alphabet[crypto.randomInt(alphabet.length)]).join("");
-  return `DOM-${block()}-${block()}-${block()}`;
+  return `ORB-${block()}-${block()}-${block()}`;
 }
 
 const server = http.createServer(async (req, res) => {

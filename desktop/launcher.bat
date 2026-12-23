@@ -1,19 +1,19 @@
 @echo off
-title Domaine - Gestion immobilere
+title Orbis - Gestion immobilere
 setlocal EnableExtensions
 
-rem ————— Lanceur « Domaine » (edition Bureau) —————
+rem ————— Lanceur « Orbis » (edition Bureau) —————
 rem Boucle : prestart (maj en attente + schema SQLite) puis serveur local.
 rem Le serveur n'ecoute que sur cette machine (127.0.0.1).
 
 set "ROOT=%~dp0"
-set "APPDATA_DIR=%APPDATA%\Domaine"
+set "APPDATA_DIR=%APPDATA%\Orbis"
 if not exist "%APPDATA_DIR%\data" mkdir "%APPDATA_DIR%\data"
 if not exist "%APPDATA_DIR%\updates" mkdir "%APPDATA_DIR%\updates"
 
-set "DATABASE_URL=file:%APPDATA_DIR:\=/%/data/domaine.db"
+set "DATABASE_URL=file:%APPDATA_DIR:\=/%/data/orbis.db"
 set "UPDATES_DIR=%APPDATA_DIR%\updates"
-set "DOMAINE_ROOT=%ROOT%"
+set "ORBIS_ROOT=%ROOT%"
 set "NODE_ENV=production"
 set "DISABLE_DEMO_SEED=1"
 set "PORT=3000"

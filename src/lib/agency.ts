@@ -1,6 +1,6 @@
 import { db } from "@/lib/db";
 import { ensureSeed } from "@/lib/seed";
-import { getSessionUser, type SessionUser } from "@/lib/auth";
+import { getSessionUser, SESSION_COOKIE, type SessionUser } from "@/lib/auth";
 import { cookies } from "next/headers";
 import { BusinessError } from "@/lib/errors";
 import { licensingActive, licenseStatus, markActivity } from "@/lib/licensing";
@@ -13,7 +13,7 @@ import { licensingActive, licenseStatus, markActivity } from "@/lib/licensing";
  */
 async function rejectStaleSession(): Promise<void> {
   const store = await cookies();
-  if (store.get("dm_uid")?.value) {
+  if (store.get(SESSION_COOKIE)?.value) {
     const user = await getSessionUser();
     if (!user) {
       throw new BusinessError("Session invalide ou expirée — reconnectez-vous.", 401);

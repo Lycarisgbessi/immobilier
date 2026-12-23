@@ -25,7 +25,7 @@ node scripts/publish-update.cjs "Ajout : export comptable. Correctif : indexatio
 
 Produit dans `updates-feed/` :
 - `manifest.json` — {version, url, sha256, notes, date}
-- `bundles/domaine-2026.2.0.zip`
+- `bundles/orbis-2026.2.0.zip`
 
 **Téléversez les deux** sur votre hébergement (le manifest à la racine du
 domaine, le bundle sous `/bundles/`). N'importe quel hébergement statique

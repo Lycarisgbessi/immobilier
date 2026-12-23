@@ -39,7 +39,7 @@ export async function middleware(req: NextRequest) {
   if (PUBLIC_API.some((p) => pathname === p || pathname.startsWith(p + "/"))) {
     return NextResponse.next();
   }
-  const raw = req.cookies.get("dm_uid")?.value;
+  const raw = req.cookies.get("ob_uid")?.value;
   if (!raw) {
     return NextResponse.json({ error: "Session requise" }, { status: 401 });
   }

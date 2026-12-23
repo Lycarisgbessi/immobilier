@@ -18,7 +18,7 @@ export interface SyncResult {
   error?: string;
 }
 
-const JWT_KEY = "domaine-jwt";
+const JWT_KEY = "orbis-jwt";
 
 /** Protocole (singulier Prisma) → table Dexie (pluriel). */
 export const TABLE_BY_MODEL: Record<string, string> = {

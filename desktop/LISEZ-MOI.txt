@@ -1,5 +1,5 @@
 ==========================================================
-  DOMAINE — Gestion immobilere (edition Bureau)
+  ORBIS — Gestion immobilere (edition Bureau)
 ==========================================================
 
 DEMARRAGE
@@ -10,7 +10,7 @@ DEMARRAGE
 
 DONNEES
   Stockees ici (ne jamais supprimer ce dossier) :
-  %APPDATA%\Domaine\data\domaine.db
+  %APPDATA%\Orbis\data\orbis.db
 
   Sauvegardez regulierement :
   Parametres -> Telecharger la sauvegarde (JSON)
@@ -26,7 +26,7 @@ ARRET
 
 REMARQUES TECHNIQUES
   - Le serveur local n'ecoute que sur cette machine (127.0.0.1).
-  - Journal technique : %APPDATA%\Domaine\updates\prestart.log
+  - Journal technique : %APPDATA%\Orbis\updates\prestart.log
   - En cas de probleme : relancez launcher.bat ; les mises a jour
     interrompues sont rejouees ou annulees sans perte de donnees.
 ==========================================================

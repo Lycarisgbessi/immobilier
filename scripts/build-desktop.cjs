@@ -5,7 +5,7 @@
 //   2. Génère le client Prisma SQLite
 //   3. next build (standalone)
 //   4. Assemble desktop-dist/ : serveur + public + static + CLI Prisma +
-//      schéma + lanceur (le tout relatif à %APPDATA%\Domaine côté client)
+//      schéma + lanceur (le tout relatif à %APPDATA%\Orbis côté client)
 // ⚠ À exécuter quand le serveur de développement est arrêté (le build
 //   régénère le client Prisma et écrit dans .next).
 "use strict";

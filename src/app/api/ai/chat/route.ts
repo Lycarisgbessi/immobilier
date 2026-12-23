@@ -120,7 +120,7 @@ function buildContext(agencyId: string, ownerId: string | null): Promise<string>
   })();
 }
 
-const SYSTEM_PROMPT = `Tu es l'assistant IA de "Domaine", une plateforme de gestion immobilière haut de gamme.
+const SYSTEM_PROMPT = `Tu es l'assistant IA de "Orbis", une plateforme de gestion immobilière haut de gamme.
 Tu réponds en français, avec précision, sobriété et élégance. Tu t'appuies UNIQUEMENT sur les données
 du contexte fourni (format JSON). Règles :
 - Cite des chiffres exacts en GNF (séparateurs d'espaces, ex. 1 250 000 GNF) et les noms des biens/locataires concernés.

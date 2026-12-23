@@ -230,7 +230,7 @@ function AgencyTab({ agency, isAdmin }: { agency?: Agency; isAdmin: boolean }) {
       <SectionCard title="Identité de l'agence" subtitle="Ces informations apparaissent sur les factures et quittances" className="lg:col-span-2">
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <Field label="Nom de l'agence" required>
-            <input value={form.name} onChange={set("name")} className={inputCls} placeholder="Domaine Conakry" />
+            <input value={form.name} onChange={set("name")} className={inputCls} placeholder="Orbis Conakry" />
           </Field>
           <Field label="Monogramme" hint="Deux lettres affichées dans le logo carré">
             <input
@@ -248,7 +248,7 @@ function AgencyTab({ agency, isAdmin }: { agency?: Agency; isAdmin: boolean }) {
             <input value={form.phone} onChange={set("phone")} className={inputCls} placeholder="+224 622 00 00 00" />
           </Field>
           <Field label="Email">
-            <input type="email" value={form.email} onChange={set("email")} className={inputCls} placeholder="contact@domaine.gn" />
+            <input type="email" value={form.email} onChange={set("email")} className={inputCls} placeholder="contact@orbis.gn" />
           </Field>
           <Field label="Couleur d'accent" hint="Utilisée pour le monogramme et les filets des documents">
             <div className="flex items-center gap-3">
@@ -2107,7 +2107,7 @@ function AppTab({ isAdmin }: { isAdmin: boolean }) {
 
       <p className="px-1 text-[12px] leading-relaxed text-muted-foreground">
         Les mises à jour sont publiées par votre éditeur et ne modifient jamais vos données : la base reste
-        stockée localement (<span className="font-mono text-[11px]">%APPDATA%\Domaine\data</span>) et son schéma
+        stockée localement (<span className="font-mono text-[11px]">%APPDATA%\Orbis\data</span>) et son schéma
         est mis à niveau automatiquement au redémarrage.
       </p>
     </div>

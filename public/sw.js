@@ -1,7 +1,7 @@
-// ————— Service Worker « Domaine » (offline-first) —————
+// ————— Service Worker « Orbis » (offline-first) —————
 // Réseau-d'abord pour les navigations (HTML frais quand en ligne, cache sinon)
 // Cache-d'abord pour les fichiers hachés (/_next/static/...) : immuables.
-const CACHE = "domaine-v1";
+const CACHE = "orbis-v1";
 const PRECACHE = ["/", "/manifest.webmanifest"];
 
 self.addEventListener("install", (event) => {

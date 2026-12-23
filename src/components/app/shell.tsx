@@ -386,7 +386,7 @@ export function AppShell() {
             <footer className="mt-auto pt-10">
               <div className="flex flex-wrap items-center justify-between gap-2 border-t px-1 pb-2 pt-3 text-[11.5px] text-muted-foreground">
                 <span>
-                  Domaine · Gestion immobilière — {agency?.name ?? ""}
+                  Orbis · Gestion immobilière — {agency?.name ?? ""}
                 </span>
                 <span>Données de démonstration · GNF</span>
               </div>

@@ -15,7 +15,7 @@ export type SessionUser = {
 export const ADMIN_ROLES = ["SUPERADMIN", "ADMIN"];
 export const STAFF_ROLES = ["SUPERADMIN", "ADMIN", "MANAGER", "ACCOUNTANT"];
 
-export const SESSION_COOKIE = "dm_uid";
+export const SESSION_COOKIE = "ob_uid";
 
 /** Cookie de session : `id.version` — la version révoque les cookies antérieurs. */
 export function sessionCookieValue(userId: string, sessionVersion: number): string {

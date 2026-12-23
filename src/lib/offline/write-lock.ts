@@ -28,7 +28,7 @@ async function withFallback<T>(fn: () => Promise<T>): Promise<T> {
  */
 export async function withWriteLock<T>(fn: () => Promise<T>): Promise<T> {
   if (typeof navigator !== "undefined" && "locks" in navigator) {
-    return navigator.locks.request("domaine-write-lock", fn);
+    return navigator.locks.request("orbis-write-lock", fn);
   }
   return withFallback(fn);
 }

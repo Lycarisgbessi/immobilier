@@ -19,7 +19,7 @@ const inter = Inter({
 });
 
 export const metadata: Metadata = {
-  title: "Domaine — Gestion immobilière & IA",
+  title: "Orbis — Gestion immobilière & IA",
   description:
     "Plateforme de gestion immobilière : biens, baux, loyers, factures, rentabilité et assistant IA.",
   manifest: "/manifest.webmanifest",

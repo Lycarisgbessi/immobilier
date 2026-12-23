@@ -1,4 +1,4 @@
-# Mise en production — Plateforme « Domaine »
+# Mise en production — Plateforme « Orbis »
 
 Guide de première mise en service officielle (une agence). Prérequis : une base
 PostgreSQL managée (Neon), un serveur Linux ou Docker, un domaine avec DNS.
@@ -42,8 +42,8 @@ Si l'hôte direct (`DIRECT_URL`) est injoignable, pousser via le pooler :
 ### Option A — Docker (recommandé)
 
 ```bash
-docker build -t domaine .
-docker run -d --name domaine -p 3000:3000 --env-file .env domaine
+docker build -t orbis .
+docker run -d --name orbis -p 3000:3000 --env-file .env orbis
 ```
 
 ### Option B — VPS nu (bun)
@@ -92,6 +92,6 @@ Crée l'agence (si absente) et le compte SUPERADMIN. En production, vérifiez
 | Tâche | Commande / endroit |
 |---|---|
 | Sauvegarde complète | Paramètres → Sauvegarde (JSON, admin) |
-| Rotation des logs | journald / `docker logs domaine` |
+| Rotation des logs | journald / `docker logs orbis` |
 | Mise à jour de l'app | `git pull` → rebuild → redémarrage (schéma : `prisma db push` si diff) |
 | Incident sécurité | révoquer un utilisateur (Paramètres → Utilisateurs) — ses sessions sont tuées immédiatement |

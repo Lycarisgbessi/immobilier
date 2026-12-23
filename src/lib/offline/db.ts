@@ -29,7 +29,7 @@ const NAMES = [
 
 export const CHANGELOG_TABLES = NAMES;
 
-const db = new Dexie("domaine-offline");
+const db = new Dexie("orbis-offline");
 
 // schéma : table → "id, agencyId, updatedAt, deletedAt"
 const schemaShape: Record<string, string> = {};

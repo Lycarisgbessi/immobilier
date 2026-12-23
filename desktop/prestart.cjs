@@ -1,18 +1,18 @@
-// ————— Pré-démarrage de l'application « Domaine » (édition Bureau) —————
+// ————— Pré-démarrage de l'application « Orbis » (édition Bureau) —————
 // Exécuté par launcher.bat AVANT chaque démarrage du serveur :
 //   1. Applique une mise à jour en attente (vérifie le SHA-256, remplace les
 //      fichiers de l'application, archive l'ancien bundle) ;
 //   2. Synchronise le schéma de la base SQLite locale (prisma db push —
 //      idempotent : ne touche JAMAIS aux données).
-// Les données vivent dans %APPDATA%\Domaine\data — jamais remplacées.
+// Les données vivent dans %APPDATA%\Orbis\data — jamais remplacées.
 "use strict";
 const { execSync } = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 
-const ROOT = process.env.DOMAINE_ROOT || __dirname;
-const UPDATES_DIR = process.env.UPDATES_DIR || path.join(process.env.APPDATA || "", "Domaine", "updates");
+const ROOT = process.env.ORBIS_ROOT || __dirname;
+const UPDATES_DIR = process.env.UPDATES_DIR || path.join(process.env.APPDATA || "", "Orbis", "updates");
 const PRISMA_SCHEMA = path.join(ROOT, "prisma", "schema.desktop.prisma");
 const LOG = path.join(UPDATES_DIR, "prestart.log");
 
@@ -61,7 +61,7 @@ function applyPendingUpdate() {
     { stdio: "pipe" }
   );
   try {
-    const archivedTo = path.join(archiveDir, `domaine-${pending.version}.zip`);
+    const archivedTo = path.join(archiveDir, `orbis-${pending.version}.zip`);
     fs.renameSync(zipPath, archivedTo);
     // Meta d'archive : permet le ROLLBACK vers cette version via l'application
     fs.writeFileSync(
@@ -75,7 +75,7 @@ function applyPendingUpdate() {
 
 function provisionIfEmpty() {
   // Premier démarrage client : crée l'agence + le compte SUPERADMIN si
-  // DOMAINE_ADMIN_EMAIL / DOMAINE_ADMIN_PASSWORD sont fournis par
+  // ORBIS_ADMIN_EMAIL / ORBIS_ADMIN_PASSWORD sont fournis par
   // l'installateur (install.bat) et que la base ne contient aucune agence.
   const prismaCli = path.join(ROOT, "node_modules", "prisma", "build", "index.js");
   if (!fs.existsSync(prismaCli) || !fs.existsSync(PRISMA_SCHEMA)) return;
@@ -84,10 +84,10 @@ function provisionIfEmpty() {
     { cwd: ROOT, env: process.env, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" }
   ).trim();
   if (check !== "0") return;
-  const email = process.env.DOMAINE_ADMIN_EMAIL;
-  const password = process.env.DOMAINE_ADMIN_PASSWORD;
+  const email = process.env.ORBIS_ADMIN_EMAIL;
+  const password = process.env.ORBIS_ADMIN_PASSWORD;
   if (!email || !password) {
-    log("Base vide — renseignez DOMAINE_ADMIN_EMAIL/DOMAINE_ADMIN_PASSWORD pour provisionner la première agence.");
+    log("Base vide — renseignez ORBIS_ADMIN_EMAIL/ORBIS_ADMIN_PASSWORD pour provisionner la première agence.");
     return;
   }
   log("Base vide : provisionnement de l'agence + SUPERADMIN…");
@@ -97,7 +97,7 @@ function provisionIfEmpty() {
     const db=new PrismaClient();
     const hash=(p)=>{const s=randomBytes(16).toString('hex');return s+':'+scryptSync(p,s,64).toString('hex');};
     (async()=>{
-      const agency=await db.agency.create({data:{name:${JSON.stringify(process.env.DOMAINE_AGENCY_NAME || "Mon agence")},monogram:(process.env.DOMAINE_AGENCY_NAME||"MA").slice(0,2).toUpperCase(),currency:"GNF"}});
+      const agency=await db.agency.create({data:{name:${JSON.stringify(process.env.ORBIS_AGENCY_NAME || "Mon agence")},monogram:(process.env.ORBIS_AGENCY_NAME||"MA").slice(0,2).toUpperCase(),currency:"GNF"}});
       await db.user.create({data:{agencyId:agency.id,name:"Direction",email:${JSON.stringify(email)},role:"SUPERADMIN",password:hash(${JSON.stringify(password)})}});
       console.log("done");
       await db.$disconnect();

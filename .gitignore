@@ -38,6 +38,10 @@ yarn-error.log*
 IMMOBILIER
 *.tar
 
+# captures vidéo locales (démos)
+demo/
+*.webm
+
 # artefacts de l'édition Bureau
 desktop-dist/
 updates-feed/

@@ -49,7 +49,7 @@ Client (édition Bureau)                        Console éditeur (VPS/Neon)
 
 1. **Créer une licence** : dashboard → « Créer une licence »
    (libellé, nombre de sièges, expiration optionnelle) → la clé
-   `DOM-XXXX-XXXX-XXXX` apparaît dans la liste → transmettez-la au client.
+   `ORB-XXXX-XXXX-XXXX` apparaît dans la liste → transmettez-la au client.
 2. **Le client l'active** à la première ouverture (écran d'activation :
    clé + nom d'agence + contact) → l'installation apparaît dans votre
    tableau de bord avec son IP, sa version, ses contacts.

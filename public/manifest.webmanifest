@@ -1,6 +1,6 @@
 {
-  "name": "Domaine — Gestion immobilière",
-  "short_name": "Domaine",
+  "name": "Orbis — Gestion immobilière",
+  "short_name": "Orbis",
   "description": "Gestion patrimoniale offline-first — chaque bien, son histoire, sa valeur.",
   "start_url": "/",
   "display": "standalone",

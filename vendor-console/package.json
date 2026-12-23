@@ -1,8 +1,8 @@
 {
-  "name": "domaine-vendor-console",
+  "name": "orbis-vendor-console",
   "private": true,
   "version": "1.0.0",
-  "description": "Console éditeur : licences, activations, télémétrie des installations Domaine",
+  "description": "Console éditeur : licences, activations, télémétrie des installations Orbis",
   "scripts": {
     "setup": "prisma generate && prisma db push",
     "start": "node server.cjs"

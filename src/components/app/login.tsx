@@ -62,7 +62,7 @@ export function Login({ onLoggedIn }: { onLoggedIn: () => void }) {
       >
         <div className="absolute inset-0 bg-gradient-to-t from-[#141210]/85 via-[#141210]/35 to-[#141210]/10" />
         <div className="relative z-10 p-10 text-[#F5F1E8]">
-          <p className="font-display text-[22px] tracking-wide">Domaine</p>
+          <p className="font-display text-[22px] tracking-wide">Orbis</p>
         </div>
         <div className="relative z-10 p-10 text-[#F5F1E8]">
           <p className="font-display text-[34px] leading-[1.2] font-medium">
@@ -87,10 +87,10 @@ export function Login({ onLoggedIn }: { onLoggedIn: () => void }) {
           <div className="mb-8 flex items-start justify-between">
             <div className="flex items-center gap-3">
               <div className="flex size-11 items-center justify-center rounded-[10px] bg-primary font-display text-[19px] font-semibold text-primary-foreground">
-                D
+                O
               </div>
               <div>
-                <p className="font-display text-[21px] font-medium leading-tight">Domaine</p>
+                <p className="font-display text-[21px] font-medium leading-tight">Orbis</p>
                 <p className="text-[12px] text-muted-foreground">Gestion immobilière &amp; IA</p>
               </div>
             </div>

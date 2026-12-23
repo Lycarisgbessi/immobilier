@@ -797,7 +797,7 @@ function InvoiceDocument({
         </p>
       )}
       <div className="mt-9 border-t border-neutral-200 pt-3 text-center text-[10.5px] leading-relaxed text-neutral-400">
-        {agency?.legalMentions || "Document généré par Domaine — gestion immobilière."}
+        {agency?.legalMentions || "Document généré par Orbis — gestion immobilière."}
         {agency?.name ? ` · ${agency.name}` : ""}
         {agency?.phone ? ` · ${agency.phone}` : ""}
       </div>

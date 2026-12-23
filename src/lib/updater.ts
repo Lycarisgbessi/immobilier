@@ -8,7 +8,7 @@
 //      s'arrête — le lanceur Windows (launcher.bat → prestart.cjs) relance,
 //      constate le bundle en attente, remplace les fichiers, rejoue le schéma
 //      (prisma db push) et redémarre l'application.
-// Les données (SQLite) vivent dans %APPDATA%/Domaine — jamais remplacées.
+// Les données (SQLite) vivent dans %APPDATA%/Orbis — jamais remplacées.
 import * as crypto from "crypto";
 import { createWriteStream } from "fs";
 import fs from "fs/promises";
@@ -209,8 +209,8 @@ export async function listRollbacks(): Promise<RollbackEntry[]> {
 /** Prépare un ROLLBACK vers une version archivée (puis « Redémarrer et appliquer »). */
 export async function prepareRollback(version: string): Promise<{ ok: boolean; error?: string }> {
   const archiveDir = path.join(await ensureUpdatesDir(), "archive");
-  const metaPath = path.join(archiveDir, `domaine-${version}.meta.json`);
-  const zipSource = path.join(archiveDir, `domaine-${version}.zip`);
+  const metaPath = path.join(archiveDir, `orbis-${version}.meta.json`);
+  const zipSource = path.join(archiveDir, `orbis-${version}.zip`);
   try {
     const meta = JSON.parse(await fs.readFile(metaPath, "utf8"));
     if (!(await fs.stat(zipSource).then(() => true).catch(() => false))) {

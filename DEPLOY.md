@@ -42,7 +42,7 @@ Chaque `git push` sur `main` déclenche un déploiement automatique (autoDeploy)
 
 ## 3. Vérifier le déploiement
 
-- URL : `https://domaine-app-xxxx.onrender.com` (Render l'affiche après le build)
+- URL : `https://orbis-app-xxxx.onrender.com` (Render l'affiche après le build)
 - `GET /api/bootstrap` doit répondre **200** (health check Render)
 - Connexion sur l'URL → le tableau de bord charge → **la sync offline-first fonctionne d'office**
   (le JWT est signé avec le `JWT_SECRET` Render ; les postes clients se synchronisent avec ce serveur)
@@ -78,13 +78,13 @@ paient une latence de réveil (~500 ms) — normal et sans frais si peu de trafi
 
 ## 7. Console éditeur (licences / anti-fraude)
 
-`vendor-console/` est un serveur Node **séparé** (base Neon `domaine_vendor`).
+`vendor-console/` est un serveur Node **séparé** (base Neon `orbis_vendor`).
 Deux options : un second service Render (`runtime: node`, start `node server.cjs`,
 env `DATABASE_URL` = URL vendor) — ou le laisser tourner sur votre poste au début.
 
 ## 8. Édition Bureau (installateur Windows)
 
-Sans changement : `npm run build:desktop` (script existant) puis `makensis installer/Domaine.nsi`.
+Sans changement : `npm run build:desktop` (script existant) puis `makensis installer/Orbis.nsi`.
 Les clients Bureau pointent vers le serveur Render via `update-server.txt`
 et se synchronisent avec le même serveur central.
 

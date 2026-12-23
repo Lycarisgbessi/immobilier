@@ -55,7 +55,7 @@ export function ActivationScreen({
         contactEmail: form.contactEmail.trim() || undefined,
       });
       if (r.ok) {
-        toast.success("Licence activée — bienvenue dans Domaine.");
+        toast.success("Licence activée — bienvenue dans Orbis.");
         await qc.invalidateQueries({ queryKey: ["license-status"] });
         onActivated();
       } else {
@@ -82,12 +82,12 @@ export function ActivationScreen({
         </div>
 
         <form onSubmit={activate} className="space-y-4 rounded-[14px] border bg-card p-6 shadow-sm">
-          <Field label="Clé de licence" required hint="Format DOM-XXXX-XXXX-XXXX">
+          <Field label="Clé de licence" required hint="Format ORB-XXXX-XXXX-XXXX">
             <input
               value={form.key}
               onChange={set("key")}
               className={`${inputCls} font-mono tracking-[0.12em] uppercase`}
-              placeholder="DOM-XXXX-XXXX-XXXX"
+              placeholder="ORB-XXXX-XXXX-XXXX"
               autoComplete="off"
               autoFocus
             />

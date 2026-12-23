@@ -1,4 +1,4 @@
-// Génère installer/app.ico — icône « Domaine » (or champagne #B08D57, skyline ivoire)
+// Génère installer/app.ico — icône « Orbis » (or champagne #B08D57, skyline ivoire)
 // PNG-embarqué dans ICO (32×32 + 16×16). Zéro dépendance : zlib + CRC manuels.
 "use strict";
 const zlib = require("zlib");

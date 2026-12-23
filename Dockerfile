@@ -1,9 +1,9 @@
-# ————— Image de production — plate-forme immobilière « Domaine » —————
+# ————— Image de production — plate-forme immobilière « Orbis » —————
 # Multi-étage : les engines Prisma et les binaires natifs (sharp) sont
 # régénérés POUR LINUX à l'intérieur de l'image — ne jamais copier un
 # node_modules généré sous Windows.
-#   docker build -t domaine .
-#   docker run -p 3000:3000 --env-file .env domaine
+#   docker build -t orbis .
+#   docker run -p 3000:3000 --env-file .env orbis
 
 # ——— Étage 1 : dépendances + build ———
 FROM oven/bun:1 AS build

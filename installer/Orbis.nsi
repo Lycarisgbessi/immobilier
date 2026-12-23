@@ -1,19 +1,19 @@
-; ═══ Installateur NSIS — Domaine (édition Bureau) ═══
+; ═══ Installateur NSIS — Orbis (édition Bureau) ═══
 ; Compilation (une fois makensis installé) :
-;   makensis installer\Domaine.nsi
-; Produit : installer\Domaine-Setup-<version>.exe
+;   makensis installer\Orbis.nsi
+; Produit : installer\Orbis-Setup-<version>.exe
 ; Prérequis : desktop-dist/ assemblé (scripts\build-desktop.cjs) + installer\app.ico
 
-!define APPNAME "Domaine - Gestion immobilere"
+!define APPNAME "Orbis - Gestion immobilere"
 !define COMPANY "Editeur"
-!define INSTALLER_NAME "Domaine-Setup"
+!define INSTALLER_NAME "Orbis-Setup"
 !define MAINAPP "launcher.bat"
 !define UNINSTALL "uninstall.exe"
 
 Name "${APPNAME}"
 OutFile "${INSTALLER_NAME}.exe"
-InstallDir "$LOCALAPPDATA\Domaine\app"
-InstallDirRegKey HKCU "Software\Domaine" "InstallDir"
+InstallDir "$LOCALAPPDATA\Orbis\app"
+InstallDirRegKey HKCU "Software\Orbis" "InstallDir"
 RequestExecutionLevel user
 Icon "app.ico"
 UninstallIcon "app.ico"
@@ -36,24 +36,24 @@ Section "Installation"
   File "app.ico"
 
   ; Raccourcis
-  CreateDirectory "$SMPROGRAMS\Domaine"
-  CreateShortCut "$SMPROGRAMS\Domaine\Domaine.lnk" "$INSTDIR\${MAINAPP}" "" "$INSTDIR\app.ico"
-  CreateShortCut "$DESKTOP\Domaine.lnk" "$INSTDIR\${MAINAPP}" "" "$INSTDIR\app.ico"
+  CreateDirectory "$SMPROGRAMS\Orbis"
+  CreateShortCut "$SMPROGRAMS\Orbis\Orbis.lnk" "$INSTDIR\${MAINAPP}" "" "$INSTDIR\app.ico"
+  CreateShortCut "$DESKTOP\Orbis.lnk" "$INSTDIR\${MAINAPP}" "" "$INSTDIR\app.ico"
 
   ; Désinstalleur enregistré
   WriteUninstaller "$INSTDIR\${UNINSTALL}"
-  WriteRegStr HKCU "Software\Domaine" "InstallDir" $INSTDIR
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Domaine" "DisplayName" "${APPNAME}"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Domaine" "UninstallString" "$INSTDIR\${UNINSTALL}"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Domaine" "DisplayIcon" "$INSTDIR\app.ico"
+  WriteRegStr HKCU "Software\Orbis" "InstallDir" $INSTDIR
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Orbis" "DisplayName" "${APPNAME}"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Orbis" "UninstallString" "$INSTDIR\${UNINSTALL}"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Orbis" "DisplayIcon" "$INSTDIR\app.ico"
 SectionEnd
 
 Section "Uninstall"
-  ; Les DONNEES ($APPDATA\Domaine\data) sont volontairement conservées
-  Delete "$DESKTOP\Domaine.lnk"
-  Delete "$SMPROGRAMS\Domaine\Domaine.lnk"
-  RMDir "$SMPROGRAMS\Domaine"
+  ; Les DONNEES ($APPDATA\Orbis\data) sont volontairement conservées
+  Delete "$DESKTOP\Orbis.lnk"
+  Delete "$SMPROGRAMS\Orbis\Orbis.lnk"
+  RMDir "$SMPROGRAMS\Orbis"
   RMDir /r "$INSTDIR"
-  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Domaine"
-  DeleteRegKey HKCU "Software\Domaine"
+  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Orbis"
+  DeleteRegKey HKCU "Software\Orbis"
 SectionEnd
